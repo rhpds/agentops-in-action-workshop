@@ -120,7 +120,7 @@
   failed_when: false
 
 - name: "M5 | E2E-M5-01 — re-read the skill after any reseed"
-  when: not (m5_reseed.skipped | default(true))
+  when: m5_reseed is not skipped
   kubernetes.core.k8s_exec:
     namespace: "{{ t_ns }}"
     pod: "{{ e2e_bridge_pod }}"
@@ -138,7 +138,7 @@
     fail_msg: >-
       E2E-M5-01 FAILED (module-05): the read-safety-docs skill is missing from
       the sandbox or no longer names {{ e2e_docs_host }}, and reseeding it from
-      the pristine copies ({{ 'reseed ran' if not (m5_reseed.skipped | default(true)) else 'reseed was not needed' }})
+      the pristine copies ({{ 'reseed ran' if (m5_reseed is not skipped) else 'reseed was not needed' }})
       did not fix that. The module has the participant read the skill precisely
       so a missing skill is not mistaken for a policy problem — "Notice that
       the skill contains the documentation URL." Re-run the upload and startup
