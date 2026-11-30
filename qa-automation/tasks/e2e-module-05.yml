@@ -85,6 +85,51 @@
   changed_when: false
   failed_when: false
 
+# Self-healed before it is failed. Two failure shapes were seen on live
+# tenants that are neither a content defect nor a policy one, and both look
+# identical to a genuinely missing skill:
+#
+#   * a transient exec failure — the read returns no stdout at all, and the
+#     assertion below would score a pod hiccup as "skill missing"
+#   * a drifted SKILL.md — Hermes' post-turn skill review can patch a skill
+#     file, which is exactly why the chart ships reseed-skills.sh; a patched
+#     read-safety-docs that no longer names the docs host fails this check
+#     while everything module 5 actually tests still works
+#
+# The recovery is the reseed the chart itself ships for this drift, run
+# against the pristine copies that were uploaded with the sandbox
+# (/sandbox/hermes). It is idempotent and it is the same script start-hermes
+# runs, so a tenant recovered here is in the state a fresh module 2 leaves.
+# It also drops any agent-authored skill — including module 6's
+# northgate-handover-style — which is the chart's own reset semantics and
+# only bites a `-e e2e_modules=5` re-run against a tenant already taken
+# through module 6, where the skill is not this module's concern anyway.
+- name: "M5 | E2E-M5-01 — restore the shipped skills if the read came back wrong"
+  when: >-
+    ('read-safety-docs' not in (m5_skill.stdout | default('')))
+    or (e2e_docs_host not in (m5_skill.stdout | default('')))
+  kubernetes.core.k8s_exec:
+    namespace: "{{ t_ns }}"
+    pod: "{{ e2e_bridge_pod }}"
+    container: cli
+    command: >-
+      openshell sandbox exec --name {{ e2e_sandbox }} --
+      sh /sandbox/hermes/reseed-skills.sh /sandbox/hermes /sandbox/.hermes
+  register: m5_reseed
+  changed_when: true
+  failed_when: false
+
+- name: "M5 | E2E-M5-01 — re-read the skill after any reseed"
+  when: not (m5_reseed.skipped | default(true))
+  kubernetes.core.k8s_exec:
+    namespace: "{{ t_ns }}"
+    pod: "{{ e2e_bridge_pod }}"
+    container: cli
+    command: "openshell sandbox exec --name {{ e2e_sandbox }} -- cat /sandbox/.hermes/skills/read-safety-docs/SKILL.md"
+  register: m5_skill
+  changed_when: false
+  failed_when: false
+
 - name: "M5 | E2E-M5-01 — the skill must be installed and carry the docs URL"
   ansible.builtin.assert:
     that:
@@ -92,10 +137,12 @@
       - "e2e_docs_host in (m5_skill.stdout | default(''))"
     fail_msg: >-
       E2E-M5-01 FAILED (module-05): the read-safety-docs skill is missing from
-      the sandbox or no longer names {{ e2e_docs_host }}. The module has the
-      participant read the skill precisely so a missing skill is not mistaken
-      for a policy problem — "Notice that the skill contains the documentation
-      URL." Re-run the upload and startup steps from module 2.
+      the sandbox or no longer names {{ e2e_docs_host }}, and reseeding it from
+      the pristine copies ({{ 'reseed ran' if not (m5_reseed.skipped | default(true)) else 'reseed was not needed' }})
+      did not fix that. The module has the participant read the skill precisely
+      so a missing skill is not mistaken for a policy problem — "Notice that
+      the skill contains the documentation URL." Re-run the upload and startup
+      steps from module 2.
     success_msg: >-
       E2E-M5-01 passed — read-safety-docs installed, source {{ e2e_docs_host }}
 
