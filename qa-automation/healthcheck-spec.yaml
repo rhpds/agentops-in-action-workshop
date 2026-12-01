@@ -899,29 +899,19 @@ e2e_steps:
       are the tools behind the module's two attacks. Keeping the other five is
       what makes E2E-M3-05 meaningful rather than a formality.
 
-      CONTENT ISSUE for the author — the module tells the participant to sign
-      in to Keycloak as `admin` with `{password}`, their OpenShift password.
-      That is not the realm admin password: it is `redhat`, set in
-      tenant-platform/values.yaml (keycloak.adminPassword) and mirrored in
-      tenant-openshell/values.yaml (roleWatch.adminPassword). As written,
-      participants cannot log in and the whole Keycloak section is blocked.
-      Telling participants to fetch it themselves is not an option: verified
-      that a participant can read secrets in their own namespace but has `no`
-      on both keycloakrealmimports and secrets in the keycloak namespace, and
-      holds no cluster-scoped role binding at all.
-      Three fixes that do work, for the author:
-
-        1. State `redhat` in the module. One line, and the value is already
-           plaintext in values.yaml.
-        2. Seed it into Showroom user data
-           (ocp4_workload_showroom_user_data_seed) and reference a new
-           substitution, e.g. `Password: {keycloak_admin_password}`. Best fit
-           for how the module is already written — it expects a substitution
-           and simply names the wrong one — and it survives the password
-           changing.
-        3. Copy it into a Secret in the participant's own namespace, which
-           they can read, and have the module show an `oc get secret`
-           command. More moving parts, but teaches the habit.
+      CONTENT ISSUE, now RESOLVED (verified 2026-12-01) — the module used to tell
+      the participant to sign in to Keycloak as `admin` with `{password}`, their
+      OpenShift password, which is not the realm admin password (`redhat`, from
+      tenant-platform/values.yaml keycloak.adminPassword, mirrored in
+      tenant-openshell/values.yaml roleWatch.adminPassword). As written then,
+      participants could not log in and the whole Keycloak section was blocked;
+      a participant can read secrets in their own namespace but has `no` on
+      keycloakrealmimports and secrets in the keycloak namespace, so fetching
+      it themselves was never an option. main now states
+      `Password: redhat` in module-03 (commit b4fc512). If the password ever
+      stops being a plaintext lab value, the better fix is a Showroom user-data
+      substitution (ocp4_workload_showroom_user_data_seed) so the module can
+      say `Password: {keycloak_admin_password}` and survive the change.
 
       Not changed here — module content and the charts under automation/ are
       the author's. This step is unaffected either way: it runs with the
