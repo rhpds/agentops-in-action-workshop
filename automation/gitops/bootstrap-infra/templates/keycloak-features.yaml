@@ -1,0 +1,159 @@
+{{- if .Values.keycloakFeatures.enabled }}
+{{/*
+Turns on the Keycloak server features the agent-identity design needs:
+
+  spiffe                 the `spiffe` identity provider type (trust domain +
+                         bundle endpoint), so a realm can trust SPIRE's JWKS
+  client-auth-federated  the `federated-jwt` client authenticator, so a client
+                         can authenticate with a JWT-SVID instead of a secret
+
+Both are present in the RHBK 26.4.18 build but disabled by default, and the
+Keycloak CR is RHDP-provisioned: on the first cluster this was done by hand
+(docs/agent-identity/PROGRESS.md, artifact C20) and nothing in git carried it.
+A second, clean cluster (ttb76, 2026-12-01) then came up with
+`spec.features` empty, and every tenant's realm-identity step failed with
+"is spiffe enabled on the Keycloak CR?". This Job is that patch, in git.
+
+Why a Job and not a managed Keycloak CR: the CR belongs to RHDP's provisioning,
+which also owns the `sso` realm and the admin credentials. Adopting it into Argo
+CD would make this chart fight the provisioner over every other field. A merge
+patch on one field is the smallest footprint that is still reproducible.
+
+What it does, idempotently:
+  - reads spec.features.enabled
+  - exits 0 if every wanted feature is already there (no restart)
+  - otherwise merges the missing ones in, preserving anything already enabled,
+    and waits for the CR to report Ready again
+
+Changing features RESTARTS Keycloak -- a few minutes with every realm on the
+cluster, ours and RHDP's, unavailable. That is acceptable once at bootstrap
+and is why the Job refuses to patch when nothing is missing.
+
+Ordering: wave -1. After the operator Subscriptions (-2) and before the
+DataScienceCluster and the shared services. Tenant Applications are separate
+and may sync concurrently; their realm-identity step fails loudly without
+these flags and Argo CD retries it, so the worst case is a slower first sync,
+not a wrong one.
+
+Note the realm-creation subtlety documented in tenant-platform's
+mcp-gateway.yaml: a realm CREATED while the flags are on gets the
+`federated-jwt` execution in its built-in `clients` flow for free; one created
+before (as on a cluster upgraded in place) is handled by
+files/apply-realm-identity.sh, which copies and rebinds the flow. Both paths
+need the flags on, which is all this Job guarantees.
+
+Sync hook with BeforeHookCreation for the same reason as the InstallPlan
+approver: a Job's spec is immutable, so a plain Job would fail to re-apply.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: keycloak-features
+  namespace: {{ .Values.installPlanApprover.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentops-keycloak-features
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+rules:
+  # Only the Keycloak CR itself. Not realms, not imports, not secrets -- those
+  # stay with the tenant charts and the provisioner respectively.
+  - apiGroups: [k8s.keycloak.org]
+    resources: [keycloaks]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentops-keycloak-features
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentops-keycloak-features
+subjects:
+  - kind: ServiceAccount
+    name: keycloak-features
+    namespace: {{ .Values.installPlanApprover.namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-features
+  namespace: {{ .Values.installPlanApprover.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: {{ .Values.keycloakFeatures.timeoutSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: keycloak-features
+        rhdp.redhat.com/lab: agentops-in-action
+    spec:
+      serviceAccountName: keycloak-features
+      restartPolicy: Never
+      containers:
+        - name: patch
+          image: {{ .Values.installPlanApprover.image }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits:   { cpu: 200m, memory: 256Mi }
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -eu
+              NS={{ .Values.lab.keycloakNamespace | quote }}
+              NAME={{ .Values.keycloakFeatures.name | quote }}
+              WANT="{{ join " " .Values.keycloakFeatures.features }}"
+              DEADLINE=$(( $(date +%s) + {{ .Values.keycloakFeatures.timeoutSeconds }} - 30 ))
+
+              # The CR may land a little after the operator on a fresh cluster.
+              until oc get keycloak "$NAME" -n "$NS" >/dev/null 2>&1; do
+                [ "$(date +%s)" -ge "$DEADLINE" ] && { echo "TIMEOUT: keycloak/$NAME not found in $NS"; exit 1; }
+                echo "waiting for keycloak/$NAME in $NS"; sleep 10
+              done
+
+              HAVE=$(oc get keycloak "$NAME" -n "$NS" -o jsonpath='{.spec.features.enabled[*]}')
+              echo "enabled now: [${HAVE}]   wanted: [${WANT}]"
+
+              MISSING=""
+              for f in $WANT; do
+                case " $HAVE " in *" $f "*) ;; *) MISSING="$MISSING $f" ;; esac
+              done
+              if [ -z "$MISSING" ]; then
+                echo "all features already enabled -- not touching the CR (no restart)"
+                exit 0
+              fi
+              echo "missing:$MISSING -- patching (this restarts Keycloak)"
+
+              # Union of what is there and what we want, as a JSON list.
+              LIST=$(for f in $HAVE $MISSING; do echo "$f"; done | awk 'NF && !seen[$0]++ {printf "%s\"%s\"", (n++?",":""), $0}')
+              oc patch keycloak "$NAME" -n "$NS" --type merge \
+                -p "{\"spec\":{\"features\":{\"enabled\":[${LIST}]}}}"
+
+              # Wait for the operator to roll the StatefulSet and report Ready
+              # again, so later waves (and tenants) do not race the restart.
+              echo "waiting for keycloak/$NAME to become Ready after the restart"
+              sleep 15
+              until [ "$(oc get keycloak "$NAME" -n "$NS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ]; do
+                [ "$(date +%s)" -ge "$DEADLINE" ] && { echo "TIMEOUT: keycloak/$NAME did not report Ready"; oc get keycloak "$NAME" -n "$NS" -o jsonpath='{.status.conditions}'; exit 1; }
+                sleep 10
+              done
+              echo "keycloak/$NAME Ready with features: $(oc get keycloak "$NAME" -n "$NS" -o jsonpath='{.spec.features.enabled[*]}')"
+{{- end }}

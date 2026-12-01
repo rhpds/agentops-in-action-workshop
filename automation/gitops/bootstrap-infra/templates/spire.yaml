@@ -32,6 +32,12 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
+    # The CRD arrives with the operator at wave -2, in this same Application.
+    # Without this, ArgoCD dry-runs the whole app, finds an unknown kind, and
+    # refuses to sync ANY of it -- including the Subscription that would have
+    # installed the CRD. First seen on a clean cluster (ttb76): "one or more
+    # synchronization tasks are not valid", namespace never created.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
     argocd.argoproj.io/sync-wave: "1"
 spec:
   # Part of every SVID this cluster issues:
@@ -47,6 +53,12 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
+    # The CRD arrives with the operator at wave -2, in this same Application.
+    # Without this, ArgoCD dry-runs the whole app, finds an unknown kind, and
+    # refuses to sync ANY of it -- including the Subscription that would have
+    # installed the CRD. First seen on a clean cluster (ttb76): "one or more
+    # synchronization tasks are not valid", namespace never created.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
     argocd.argoproj.io/sync-wave: "2"
 spec:
   # Must match the OIDC provider's issuer below, and that Route's real
@@ -83,6 +95,12 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
+    # The CRD arrives with the operator at wave -2, in this same Application.
+    # Without this, ArgoCD dry-runs the whole app, finds an unknown kind, and
+    # refuses to sync ANY of it -- including the Subscription that would have
+    # installed the CRD. First seen on a clean cluster (ttb76): "one or more
+    # synchronization tasks are not valid", namespace never created.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
     argocd.argoproj.io/sync-wave: "3"
 spec:
   # k8sPSAT is projected-ServiceAccount-token node attestation: the agent
@@ -106,6 +124,12 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
+    # The CRD arrives with the operator at wave -2, in this same Application.
+    # Without this, ArgoCD dry-runs the whole app, finds an unknown kind, and
+    # refuses to sync ANY of it -- including the Subscription that would have
+    # installed the CRD. First seen on a clean cluster (ttb76): "one or more
+    # synchronization tasks are not valid", namespace never created.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
     argocd.argoproj.io/sync-wave: "3"
 spec:
   # How a workload actually receives its SVID: a csi.spiffe.io volume, which
@@ -122,6 +146,12 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
+    # The CRD arrives with the operator at wave -2, in this same Application.
+    # Without this, ArgoCD dry-runs the whole app, finds an unknown kind, and
+    # refuses to sync ANY of it -- including the Subscription that would have
+    # installed the CRD. First seen on a clean cluster (ttb76): "one or more
+    # synchronization tasks are not valid", namespace never created.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
     argocd.argoproj.io/sync-wave: "4"
 spec:
   # Serves /.well-known/openid-configuration and /keys for the trust domain.

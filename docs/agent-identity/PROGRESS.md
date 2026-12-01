@@ -3262,3 +3262,101 @@ are **not** visible inside it. `$ns` had to become
 
 **To restore provenance on a tenant durably**, push and set `policy.provenanceEnabled: true` —
 re-applying rendered manifests by hand works until the next sync and no longer.
+
+---
+
+### 2026-11-28 — provenance is now the baseline, and it installs itself
+
+`policy.provenanceEnabled`, `mcpGateway.provenance.enabled`, `provenance.enabled`,
+`provenance.tracing.enabled` and `provenance.stitch.enabled` all default **true**. Pushed as
+`02161f3` + `5b98c83`; ArgoCD picked both up on its own and the feature came up with **no manual
+apply**:
+
+```
+traces in last 7 min: 1   loose gateway traces: 0
+
+tr-02af611e...  svc=hermes-agent  "Read live telemetry: exact reservoir level an…"
+   tag waterplant.actor = [{subject: operator}, {agent: spiffe://…/user-gngp7-openshell-sandbox}]
+   - agent
+     - llm.qwen3-235b-a22b
+       - tool.mcp_gateway_telemetry_get_reservoir_level
+         - gateway verified: get_reservoir_level
+       - tool.mcp_gateway_telemetry_get_pump_status
+         - gateway verified: get_pump_status
+```
+
+**Flipping the default is what made three latent bugs reachable**, none of which would have been
+hit while the feature was opt-in on one hand-configured tenant:
+
+1. The tracing block rendered `socket_address.address: ""` and an empty port whenever
+   `collectorAuthority` was not supplied — a **broken listener pushed to Envoy**, not a disabled
+   feature. The address is now derived from the namespace, with the value as an override, so a
+   render that does not carry the forwarded parameter still works.
+2. The collector had no MLflow guard. Its init container resolves the MLflow experiment and the
+   pod mounts `mlflow-service-ca`, which *tenant-openshell* creates — so on a tenant without
+   MLflow it would CrashLoopBackOff. Now gated on `ui.mlflowApiUrl` and skipped rather than
+   failed: this Application auto-syncs with selfHeal, so a hard failure would take the tenant
+   down for an observability feature, and the gateway access log still records the actor anyway.
+3. The platform half was not gated on `agentIdentity.enabled`, which would have put a pod on every
+   tenant with no verified actor to carry. Now AND-ed.
+
+**And one default was simply missed.** `provenance.stitch.enabled` stayed `false` through the
+first push, so the synced render dropped the stitcher sidecar and the collector fell back to
+exporting straight to MLflow — the loose-trace-per-tool-call mode. It only surfaced because the
+tenant Application carries no provenance helm parameters (bootstrap-tenant had not re-synced), so
+the chart default won. That is the correct precedence; the default was just wrong. Fixed in
+`5b98c83`.
+
+**Process note worth keeping.** Several minutes went on re-applying rendered manifests to the
+cluster and watching them revert, before realising ArgoCD was syncing `user-gngp7-policy` from git
+every ~3 minutes and my changes were unpushed. On an auto-synced Application, `oc apply` is a
+temporary measure with a ~3 minute half-life; the only durable fix is the commit.
+
+### 2026-11-30 → 2026-12-01 — per-tool patch built, pushed, half-proven; then paused
+
+Full record in [14-openshell-per-tool-patch.md](14-openshell-per-tool-patch.md). In brief: the
+OpenShell patch compiled on the first real build after four fixes (`E0425` hoist in `proxy.rs`,
+Z3 needs GCC 13 so the gateway builder is trixie not bookworm, two `E0063` missing-field errors in
+`profiles.rs`); three self-building Containerfiles; images pushed public as
+`quay.io/rlundber/openshell-{gateway,supervisor,cli}:per-tool-2` and run on `user-gngp7`.
+
+**In-cluster testing found three things 24 unit tests did not.** (1) The ambiguity validator
+compared overrides on host/port/path only, so every per-tool profile was rejected as ambiguous —
+fixed, proven differentially (stock CLI: 3 errors; patched: passes). (2) Lint and import validate
+**client-side**, so the CLI is a third image to patch, and the bridge's `get-openshell-cli` init
+container is the one that matters. (3) JSON-RPC bodies are only parsed when the endpoint protocol
+is `mcp`/`json-rpc`; the live profile says `protocol: rest`, so per-tool selection would be
+silently inert on it. Still unproven: the supervisor selecting the key at egress — a `tools/call`
+through a probe sandbox returned 403 (no injection attempted), not 502 (grant failed). Paused
+there at the author's request; cluster restored to stock, all residue removed.
+
+Separately: the **MaaS model keys for all three tenants on cluster pcf7f are dead** — LiteLLM
+returns `token_not_found_in_db` for each, while the proxy itself is up and cluster ttb76's keys
+work. Not caused by anything here; the agent on pcf7f cannot answer until they are re-issued.
+
+### 2026-12-01 — a second clean cluster: what git did not carry
+
+Repointed every Argo CD Application on a freshly provisioned cluster (ttb76, two tenants, release
+tag `rh1-2027-lb1285-0.0.2`) to `spiffe-spire` — `bootstrap` plus both `bootstrap-tenant-user-*`,
+which cascade to the tenant apps. Local branch was identical to `origin/spiffe-spire` and every app
+on pcf7f was Synced, so the charts *in git* were already what pcf7f ran. What pcf7f ran that git
+**did not** carry:
+
+1. **The SPIRE CRs cannot sync on a clean cluster.** `spire.yaml` and the ZTWIM Subscription are in
+   the same Application; Argo CD dry-runs the whole app, finds five unknown kinds, and refuses to
+   sync *anything* — "one or more synchronization tasks are not valid" — so the operator namespace
+   is never created and the CRD never arrives. On pcf7f the operator and CRs had been applied by
+   hand (`bootstrap` there is still on the release tag). Fix: `SkipDryRunOnMissingResource=true`
+   on the five CRs.
+2. **The Keycloak CR feature flags** (`spec.features.enabled: [spiffe, client-auth-federated]`,
+   artifact C20) were a hand patch on an RHDP-owned CR. ttb76's CR had `features: null`. Now
+   `bootstrap-infra/templates/keycloak-features.yaml`: a wave -1 Job that merge-patches only when
+   something is missing and waits for Ready (it restarts Keycloak).
+3. **The realm delta for pre-existing realms** was `apply-realm-identity.sh` run by hand; nothing in
+   any chart shipped or ran it. Now `tenant-platform/templates/realm-identity.yaml`: a PostSync Job
+   running the same idempotent script with the same inputs the realm import computes. It also
+   closes the fresh-cluster race where a realm is imported before the features are on.
+
+`bootstrap-tenant-user-gngp7` on pcf7f reads OutOfSync for a benign reason: its children were
+hand-repointed to `spiffe-spire` while it is still on the release tag and wants them back. The
+clean way to do what was done there is the three-Application repoint above.

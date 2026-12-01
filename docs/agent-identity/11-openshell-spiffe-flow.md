@@ -491,9 +491,9 @@ carries a `csi.spiffe.io` volume at `/spiffe-workload-api` and resolves
 `spiffe://agentops.lab/ns/<user>-agentops/sa/<user>-openshell-sandbox`. See PROGRESS.md,
 2026-11-25.
 
-Section 2 is **read from documentation published as v0.1.6 against a build reporting 0.0.116**, and
-is not yet cluster-proven. It lines up where it can be checked — the `token_grant` schema matched
-the shipped binary field for field, and `provider profile lint` enforces the same
-`subject_token.source must be provider_credential` rule the docs describe — but the three-hop
-sequence, and therefore the two-client conclusion, stands on the reading alone. Do not treat the
-second client as settled until a real grant runs.
+Section 2 was originally **read from documentation published as v0.1.6 against a build reporting
+0.0.116**. It has since been **cluster-proven** (PROGRESS.md, 2026-11-26, "THE ATTESTED PATH WORKS
+END TO END"): the two-hop sequence runs for every tool call, both federated clients exist in each
+realm (`delegation-broker` bound to the gateway's SVID, the agent client named by the sandbox's),
+and the final token carries `sub = operator`, `azp = <sandbox SPIFFE ID>`. The two-client
+conclusion is settled. [12](12-tool-call-walkthrough-v2.md) is the as-built walkthrough.

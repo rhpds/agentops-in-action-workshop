@@ -8,7 +8,7 @@
 Hermie is the waterplant assistant participants operate in the AgentOps lab. It can read telemetry,
 stop pumps, write reports and shut down the plant. Today the platform cannot say who asked it to.
 
-**Status: design only.** Nothing implemented. No chart, no image, no lab content changed. Every
+**Status: this was the design (2026-11-19). It has since been built** on the `spiffe-spire` branch and verified end to end — see [12-tool-call-walkthrough-v2.md](12-tool-call-walkthrough-v2.md) for what actually runs and [06-provenance.md](06-provenance.md) for how provenance was built. Two things below turned out differently and are corrected in those documents: the agent client is **named by the sandbox's SPIFFE ID** rather than `hermes-agent` (forced by how OpenShell sets the intermediate audience), and the provenance join key is **`x-request-id`, not `jti`** (the exchanged token is cached across calls). This page is kept as the design record. The original status line read: *design only. Nothing implemented. No chart, no image, no lab content changed.* Every
 claim below was verified read-only against a live three-tenant cluster on 2026-11-19.
 
 ## The token Hermie presents on every tool call

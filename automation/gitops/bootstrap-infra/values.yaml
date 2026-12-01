@@ -18,6 +18,30 @@ lab:
   # Applications need this as an allowed destination.
   keycloakNamespace: keycloak
 
+# ---------------------------------------------------------------------------
+# Keycloak server features (templates/keycloak-features.yaml)
+#
+# The agent-identity design needs two features that RHBK 26.4.18 ships
+# disabled: `spiffe` (the SPIRE identity-provider type) and
+# `client-auth-federated` (the federated-jwt client authenticator). The
+# Keycloak CR is RHDP-provisioned, so this is a one-field merge patch applied
+# by a Job rather than a managed resource. It was a hand patch on the first
+# cluster and absent from git; a clean cluster then failed every tenant's
+# realm-identity step.
+#
+# Enabling a feature RESTARTS Keycloak. The Job only patches when something is
+# missing, so a re-sync on a cluster that already has them is a no-op.
+# ---------------------------------------------------------------------------
+keycloakFeatures:
+  enabled: true
+  # The Keycloak CR's name in lab.keycloakNamespace.
+  name: keycloak
+  features:
+    - spiffe
+    - client-auth-federated
+  # Covers the operator rolling the StatefulSet after the patch.
+  timeoutSeconds: 900
+
 # Maximum concurrent participants (from spec: max_concurrent_users: 30)
 maxUsers: 30
 

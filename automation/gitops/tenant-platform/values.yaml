@@ -323,6 +323,16 @@ keycloak:
     # templates/mcp-gateway.yaml. Move it to the catalog item's secret channel
     # if that ever stops being true.
     clientSecret: hermes-agent-lab-secret
+
+    # Runs files/apply-realm-identity.sh as a PostSync Job
+    # (templates/realm-identity.yaml). A KeycloakRealmImport applies once, so
+    # the identity provider, federated clients, client scopes and the
+    # clients-federated flow only reach a realm that ALREADY EXISTS this way.
+    # Idempotent: a no-op on a realm created from the current chart. Off only
+    # if you want to apply the delta by hand and watch it.
+    applyJob:
+      enabled: true
+      timeoutSeconds: 600
     # --- the attested replacement for that secret (Stage 8 / 8b) -------------
     # Verified on 2026-11-24 and 2026-11-26: the exchange succeeds with NO
     # secret anywhere, each client authenticating with a SPIRE-attested

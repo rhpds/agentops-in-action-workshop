@@ -18,8 +18,116 @@
 >   would answer whether the limit is the profile model or the matching.)
 > * Does a later OpenShell release add body- or header-driven grant selection? 0.0.116's roadmap
 >   table does not mention it either way.
-> * Failing all of that, does the lab want per-call narrowing enough to move minting back into the
->   sandbox — which costs the "no Keycloak credential in the sandbox" property?
+> * ~~Failing all of that, does the lab want per-call narrowing enough to move minting back into the
+>   sandbox~~ — ruled out by the author, 2026-11-30: the "no Keycloak credential in the sandbox"
+>   property is not for sale.
+>
+> ### Answered 2026-11-30
+>
+> **First, a correction to the premise above.** Minting is **not** ahead-of-time. OpenShell mints
+> just-in-time, triggered by the outbound request: *"When a sandbox with the provider attached
+> sends HTTP traffic to a matching profile endpoint, the supervisor resolves the dynamic
+> credential, caches the returned access token, and injects it before forwarding the request
+> upstream."* The supervisor **does** have the request in hand. The ordering was never the problem.
+>
+> | Q | Answer |
+> |---|---|
+> | Does the proxy expose the request **body** to grant selection? | **No.** Host, port and path only — in 0.0.116 and in latest (v0.1.10) |
+> | One profile per tool? | **Unnecessary.** A single profile's `audience_overrides` already carries per-endpoint `scopes`. **Lint-proven on 0.0.116** |
+> | Does a newer release add body/header selection? | **No.** v0.1.10 is still host/port/path |
+>
+> **Two traps found while testing:**
+>
+> * An `audience_overrides` entry **requires `audience`** — omit it and lint fails with
+>   `missing field 'audience'`. Not obvious from the docs, which emphasise the scopes.
+> * `cache_ttl_seconds: 0` does **not** disable caching. It means "derive from the token's
+>   `expires_in`, 30s safety margin, one-hour cap, five minutes if no expiry". There is no way to
+>   force a mint per call.
+>
+> **Read the SOURCE, 2026-11-30 — this supersedes the hostname design above.** OpenShell is
+> public Rust at [`ai-openshell/openshell`](https://github.com/ai-openshell/openshell) (the
+> `NVIDIA/OpenShell` URL redirects there). Latest release **v0.1.10, 2026-11-24**, pushed daily.
+>
+> **The selection key is a tab-separated tuple**, and that is the whole story:
+>
+> ```
+> host \t port \t path-glob \t provider:credential
+>     "api.example.com\t443\t/repos/**\tgithub:access_token"
+> ```
+>
+> `dynamic_credential_key_matches(key, host, port, request_path)` — host (wildcards supported),
+> port, and a **path glob**. No header, no body, no MCP operation, and `grep` finds no hook,
+> plugin or webhook anywhere in credential resolution.
+>
+> **Three consequences that change the design:**
+>
+> 1. **Caching is not the obstacle.** The cache key *is* that tuple, so distinct paths get
+>    distinct cache entries. Per-path tokens are cached per path. (`cache_ttl_seconds: 0` still
+>    does not mean "no cache" — it means derive from `expires_in` — but it no longer matters.)
+> 2. **Paths work, so hostnames and HTTPRoutes are unnecessary.** A glob like `/mcp/stop_pump`
+>    discriminates just as well as a hostname, with no DNS, no Gateway API objects and no Envoy
+>    header injection.
+> 3. **Per-TOOL is reachable, not just per-group.** The granularity is however many endpoint
+>    entries you are willing to declare.
+>
+> **The cheaper design:**
+>
+> | Piece | Per tool |
+> |---|---|
+> | `MCPVirtualServer` with `spec.tools: [<tool>]` | so that endpoint's menu shows one tool |
+> | Agent MCP server entry: `http://<gw>/mcp/<tool>` + header `x-mcp-virtualserver: <ns>/<name>` | the path is the discriminator; the header picks the menu |
+> | `audience_overrides` entry with `path: /mcp/<tool>`, `scopes: [tool-<tool>]` | narrows the minted token |
+>
+> Nothing else changes: Keycloak narrows, Authorino enforces.
+>
+> **And the tool name is already in OpenShell's hands.** MCP revision **2026-07-28** carries it in
+> HTTP headers — `Mcp-Method: tools/call`, `Mcp-Name: get_weather` — and
+> `l7/mcp.rs` parses them *and cross-checks them against the body* ("MCP request headers must
+> match the inspected request metadata"). So the supervisor knows the tool at injection time; the
+> credential selector simply does not consume it. That makes a precise upstream request possible —
+> *let `audience_overrides` match on the MCP operation L7 inspection has already parsed* — rather
+> than an architectural impossibility.
+>
+> ### Tested 2026-11-30 — the config-only route works but costs too much
+>
+> | Test | Result |
+> |---|---|
+> | Hermes: several MCP servers, per-server headers? | **Yes.** `mcp_servers` is a map and `tools/mcp_tool.py:34` documents a `headers:` key |
+> | Broker serves `/mcp/<suffix>`? | **No.** Tested against the broker directly, bypassing Envoy's 401: `/mcp` is the MCP handler ("Invalid session ID"), while `/mcp/telemetry` and `/mcp/a/b` both return `"Hello, World!  BTW, the MCP server is on /mcp"` — a catch-all, not MCP |
+> | Distinct hostname to the same broker? | **Yes.** An alias Service plus an HTTPRoute on the `mcp` listener routes correctly and the AuthPolicy still applies |
+>
+> **The path idea is dead and that is what changes the economics.** A path is
+> free — just a string in a profile. A hostname is not: each group needs its own
+> Service *and* HTTPRoute, per tenant, times 30 tenants.
+>
+> | Per tenant, per-tool (18 tools) | Config-only | With the patch ([14](14-openshell-per-tool-patch.md)) |
+> |---|---|---|
+> | Services | 18 | 0 |
+> | HTTPRoutes | 18 | 0 |
+> | MCPVirtualServers | 18 | 0 |
+> | Hermes `mcp_servers` entries | 18 | 1 |
+> | `audience_overrides` | 18 | 18 |
+> | **total objects** | **~90** | **~19** |
+>
+> Three risk tiers instead of 18 tools brings it to ~15 objects, which is
+> tolerable — but it is still per-tenant Gateway API plumbing that scales with
+> tool count.
+>
+> **This reverses the earlier call** that the patch was "tidiness, not
+> capability". That rested on paths being free. They are not, so the patch is
+> now the cheaper route and the one being built.
+>
+> **Not proven, and deliberately not pursued:** the 18 `tool-*` scopes are
+> currently **default** on the agent client, so they are always present and
+> nothing can narrow them. Demonstrating narrowing needs them flipped to
+> **optional** — the change that previously produced zero-role tokens — with
+> all 18 moved into the profile's base `scopes` so the default endpoint keeps
+> working. Reversible, but it was not worth spending on a route already
+> rejected on cost.
+>
+> **Test residue on `user-gngp7`:** `Service/mcp-telemetry` and
+> `HTTPRoute/mcp-telemetry-route`, labelled `waterplant.test: per-tool-scopes`.
+> Inert — nothing points at them.
 
 
 Everything in these documents that is **not** backed by

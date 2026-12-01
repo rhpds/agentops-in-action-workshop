@@ -3,10 +3,16 @@
 Design documents for giving Hermie — the waterplant assistant participants operate in the
 *AgentOps in Action* lab — an identity of its own, distinct from the human operator it acts for.
 
-**Status: being built, on a branch.** Stages 0–7 are done and verified on a live tenant, and
-Stage 8 route 1 — the agent authenticating with a SPIRE-attested JWT-SVID instead of a shared
-secret — is proven at the protocol level. `content/**` and `publishing-house/spec.yaml` are
-deliberately untouched; no lab instruction has changed.
+**Status (2026-12-01): built on the `spiffe-spire` branch, verified end to end on a live tenant,
+and all of it now baseline-on.** The attested path (Stage 8b) runs for every tool call — SPIRE
+SVIDs for the OpenShell gateway and the sandbox, two Keycloak exchanges, `sub = operator`,
+`azp = <sandbox SPIFFE ID>`, roles = operator ∩ agent — and the gateway's verified actor reaches
+MLflow as a child span of the agent's own tool span (Stage 9), with zero application code.
+Still open: **per-tool tokens** (an OpenShell patch, built and paused — [14](14-openshell-per-tool-patch.md)),
+and a second clean cluster (2026-12-01) exposed two things that were hand-applied on the first
+and absent from git: the Keycloak CR feature flags and the realm delta for pre-existing realms.
+Both are now chart Jobs. `content/**` and `publishing-house/spec.yaml` are deliberately
+untouched; no lab instruction has changed.
 [09-implementation-plan.md](09-implementation-plan.md) is the runbook and
 [PROGRESS.md](PROGRESS.md) is the running record, including every artifact created on the cluster
 and how to undo it. Everything else describes the target.
@@ -104,6 +110,7 @@ resulting actor onto everything downstream.
 | [PROGRESS.md](PROGRESS.md) | **The running record** — what is built, what is on the cluster with which settings, and every correction made along the way. |
 | [11-openshell-spiffe-flow.md](11-openshell-spiffe-flow.md) | **Where OpenShell meets SPIRE** — which pods get a Workload API socket, the three-hop token flow as NVIDIA documents it, and four corrections to how this document set described it. |
 | [09-implementation-plan.md](09-implementation-plan.md) | **The runbook** — every stage with its preconditions, verification, rollback and owner. Includes the ZTWIM install and the OpenShell upgrade. |
+| [14-openshell-per-tool-patch.md](14-openshell-per-tool-patch.md) | **Per-tool token minting** — the OpenShell patch (`mcp_method`/`mcp_name` selectors on `audience_overrides`): where the code and images are, what in-cluster testing found that unit tests did not, and exactly where it stands. Paused. |
 
 ## Two things to carry into any implementation
 
