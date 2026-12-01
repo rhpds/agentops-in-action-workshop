@@ -100,6 +100,26 @@ seed_provider() {
     openshell provider profile lint --file "$profile" 2>&1 | strip | sed 's/^/    /'
     return 1
   fi
+  # A provider created by an older release has type `openai` (the legacy
+  # built-in), and on 0.0.116 a legacy-type provider delivers NO credential to
+  # the sandbox: the placeholder is never resolved and ${OPENAI_API_KEY} reaches
+  # LiteLLM verbatim. `provider update` cannot change a type, so a tenant
+  # upgraded in place keeps the broken provider forever (seen on ttb76). Only
+  # a provider of the profile's own type is left alone.
+  local have_type
+  have_type=$(openshell provider get "$PROVIDER_NAME" 2>/dev/null | strip | sed -n 's/^ *Type: *//p' | head -1)
+  if [ -n "$have_type" ] && [ "$have_type" != waterplant-maas ]; then
+    # Refused while a sandbox has it attached -- and a running sandbox would not
+    # pick up the new provider anyway (the binding is built at create time), so
+    # the participant has to recreate hermie as module 2 does. Say so plainly.
+    if openshell provider delete "$PROVIDER_NAME" >/dev/null 2>&1; then
+      log "provider $PROVIDER_NAME had legacy type '$have_type'; recreating as waterplant-maas"
+    else
+      log "WARNING: provider $PROVIDER_NAME has legacy type '$have_type' and is attached to a sandbox;"
+      log "         the model key will NOT resolve in it. Delete and recreate the sandbox (module 2)"
+      log "         and this supervisor will recreate the provider on its next start."
+    fi
+  fi
   openshell provider create --name "$PROVIDER_NAME" --type waterplant-maas \
     --credential "OPENAI_API_KEY=$key" >/dev/null 2>&1 \
     || openshell provider update "$PROVIDER_NAME" \
