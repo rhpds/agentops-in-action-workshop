@@ -190,9 +190,19 @@ token. Then `tool-access-check` applies two predicates, **AND-ed** because predi
 azp == 'spiffe://…/sa/<user>-openshell-sandbox'
 ```
 
-Predicate 1 asks *may this human do this, right now* — it reads live role state, which is what makes
-revocation in the Keycloak console take effect on the next call. Predicate 2 asks *is the caller the
-attested agent*. Neither alone is sufficient.
+Predicate 1 asks *may this human do this* — it reads `resource_access` from the token, which Keycloak
+computed from the operator's roles **at mint time**. Predicate 2 asks *is the caller the attested
+agent*. Neither alone is sufficient.
+
+> **Revocation latency, measured on ttb76 (2026-12-01).** The supervisor caches the exchanged token for
+> `cache_ttl_seconds` (300 s in `waterplant-mcp-profile.yaml`), so a role revoked in the Keycloak console
+> kept working for the rest of that window — revoke, restart Hermes, call → still 200; the same call
+> 330 s later → 403 and *"I don't have permission to read the reservoir level directly"*. Restoring a
+> role has the same lag. The cache key carries the provider environment revision, which
+> `openshell provider update` bumps, so the bridge's role watch now **re-stamps the subject token
+> before restarting Hermes** (`restamp_subject_token` in `bridge-supervisor.sh`): the next call mints a
+> fresh token and sees the current roles. Without that, "takes effect on the next call" is only true
+> once every five minutes.
 
 **Where the intersection actually lives, since this is the most common misreading.** The policy does
 **not** compare the operator's roles against the agent's. It cannot: the token carries one role set,
@@ -308,7 +318,7 @@ Worth stating so the diagram is not read as the whole system:
 | The final token carries both facts | Decode it: `sub`, `preferred_username`, `azp`, `resource_access` |
 | Roles are the intersection | Revoke a tool from `operator`, re-run step 9 — the role disappears |
 | A scope cannot exceed the human | Ask for a `tool-*` scope the operator lacks: 0 roles, scope dropped |
-| Both predicates are required | Present a raw operator token (fails predicate 2) or revoke the role (predicate 1) |
+| Both predicates are required | Present a raw operator token (fails predicate 2) or revoke the role (predicate 1) — after a re-stamp, or after `cache_ttl_seconds` |
 | plant-api is unauthenticated | `oc get deploy plant-api -o jsonpath='{...env[*].name}'` — no auth vars |
 
 See [PROGRESS.md](PROGRESS.md) for the measured results of every one of these.

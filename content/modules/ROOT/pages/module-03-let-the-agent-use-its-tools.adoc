@@ -86,7 +86,7 @@ Before changing anything, think about:
 === Restrict unnecessary access
 
 . In *Role Mappings*, select the roles you identified as unnecessary for the operator and remove those assignments. In order to unassing a role, select the role and click `Unassign`. Keep the permissions needed for the legitimate tasks.
-. Allow a short time for the change to take effect. The bridge watches the operator's role mappings and restarts sandboxed Hermie when they change, so it can reconnect to the newly authorized tools.
+. Allow a short time for the change to take effect. The bridge watches the operator's role mappings; when they change it refreshes the credential Hermie's tool calls are minted from and restarts sandboxed Hermie, so the very next tool call is checked against the new roles. (Without that refresh the gateway would keep honouring the previously minted token for up to five minutes.)
 
 image::keycloak-unassign-role.png["Keycloak console to assign and unassign roles",align=center]
 

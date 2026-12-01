@@ -3360,3 +3360,42 @@ on pcf7f was Synced, so the charts *in git* were already what pcf7f ran. What pc
 `bootstrap-tenant-user-gngp7` on pcf7f reads OutOfSync for a benign reason: its children were
 hand-repointed to `spiffe-spire` while it is still on the release tag and wants them back. The
 clean way to do what was done there is the three-Application repoint above.
+
+### 2026-12-01 — ttb76: every capability verified from git, and one revocation gap closed
+
+With the three fixes applied (as rendered chart output, pending the push) the clean cluster came up
+and the full chain was exercised on `user-lx7jb`:
+
+| Check | Result |
+|---|---|
+| ZTWIM 1.1.3 + SPIRE from `bootstrap-infra` | server 2/2, agents and CSI driver on every node, `CSIDriver` labelled `csi-ephemeral-volume-profile: restricted` **by the operator**, Route `spire-oidc.apps.ocp.ttb76…` serving discovery + `/keys` |
+| Keycloak features Job | `features: []` → `[spiffe, client-auth-federated]`, Keycloak restarted, `Ready: True` |
+| Realm-identity Job (both pre-existing realms) | `idp spiffe`, flow `clients-federated` + `federated-jwt`, `delegation-broker`, the SPIFFE-named agent client (`fullScopeAllowed: false`, 20 default scopes), 18 per-tool scopes |
+| OpenShell gateway pod | recreated with the `csi.spiffe.io` volume once the CSIDriver existed (it had been refused by Pod Security admission until then) |
+| Sandbox recreated as module 2 does, `--provider maas --provider waterplant-mcp` | `csi.spiffe.io` volume, supervisor 0.0.116, Hermes up, exposed, bridge adopted it |
+| Tool call through the console path | *"The current reservoir level is 62.1%."* — gateway `status=200` |
+| Provenance | **one** trace, 6 spans, `gateway verified: get_reservoir_level` nested under `tool.mcp_gateway_telemetry_get_reservoir_level`; tag `waterplant.actor = [{subject: operator}, {agent: spiffe://…/user-lx7jb-openshell-sandbox}]`; `WATERPLANT-ACTOR` access-log line with the same chain; zero loose gateway traces |
+| Intersection | role revoked → gateway `403`, Hermie: *"I don't have permission to read the reservoir level directly"* |
+
+**The revocation gap.** The first revoke did *not* deny: the supervisor caches the exchanged token for
+`cache_ttl_seconds: 300`, and the AuthPolicy reads `resource_access` from the token, so a role
+revoked at 19:12:55 was still honoured at 19:13:10 (`200`) and only refused after the cache expired
+(`403` at 19:19:34). Restoring a role lags the same way. The bridge's role watch restarted Hermes but
+that never touched the supervisor's cache. The cache key, however, carries the provider environment
+revision (`token_cache_key_varies_by_provider_env_revision_prefix` in OpenShell's `token_grant.rs`),
+which `provider update` bumps — so a re-stamp drops every cached final token. Verified cleanly:
+allowed call `200` at 19:27:46, revoke + `provider update`, call at 19:28:14 → `403`. The role watch
+now re-stamps before restarting (`restamp_subject_token`), module 3's wording and doc 12's "takes
+effect on the next call" were corrected to match.
+
+Two more things the in-place upgrade exposed, both now in `bridge-supervisor.sh`: a `maas` provider
+of the legacy `openai` type is recreated from the `waterplant-maas` profile (a legacy-type provider
+delivers no credential on 0.0.116, and `provider update` cannot change a type), with a loud warning
+when it is still attached to a sandbox; and `SpireServer` stayed OutOfSync because the operator
+normalises `24h` to `24h0m0s` — the chart now spells the values the way the operator does.
+
+`user-z858c` converged the same way but still runs its 0.0.92-era sandbox (no `csi.spiffe.io`
+volume); like `lx7jb` before the recreate, it needs the participant's module-2 steps to get on the
+attested path. The two tenants' pods are all Running; every Application is Synced/Healthy except
+`bootstrap`, which shows the hand-applied operator Subscription and the features Job until the
+commits land in `origin/spiffe-spire`.

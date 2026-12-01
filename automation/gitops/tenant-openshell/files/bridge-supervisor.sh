@@ -200,23 +200,40 @@ seed_mcp_provider() {
 }
 
 # Re-stamp the broker-only subject token before it expires.
+# restamp_subject_token <why>
+# Mint a fresh operator token and store it as the broker-only subject credential.
+#
+# This does more than keep the subject token alive. The supervisor caches the
+# EXCHANGED token for cache_ttl_seconds (300s in waterplant-mcp-profile.yaml),
+# and its cache key carries the provider environment revision -- which
+# `provider update` bumps. So a re-stamp also invalidates every cached final
+# token: the next tool call mints anew and sees the operator's CURRENT roles.
+# Without it, a role revoked in Keycloak keeps working for up to five minutes
+# (observed on ttb76: revoke, restart Hermes, call -> still 200), because the
+# AuthPolicy reads resource_access from the token it is handed.
+restamp_subject_token() {
+  local why="${1:-re-stamp}" tok
+  tok=$(operator_access_token)
+  if [ -z "$tok" ]; then
+    log "$why: could not mint an operator token"
+    return 1
+  fi
+  if openshell provider update "$MCP_PROVIDER_NAME" \
+       --credential "operator_token=$tok" >/dev/null 2>&1; then
+    log "$why: $MCP_PROVIDER_NAME subject token refreshed (cached exchanged tokens dropped)"
+  else
+    log "$why: provider update FAILED; intermediate exchange will start refusing"
+    return 1
+  fi
+}
+
 restamp_loop() {
   [ "${AGENT_IDENTITY_ATTESTED:-false}" = true ] || return 0
-  local every="${SUBJECT_TOKEN_RESTAMP_SECONDS:-900}" tok
+  local every="${SUBJECT_TOKEN_RESTAMP_SECONDS:-900}"
   log "subject-token re-stamp: every ${every}s"
   while true; do
     sleep "$every"
-    tok=$(operator_access_token)
-    if [ -z "$tok" ]; then
-      log "re-stamp: could not mint an operator token; will retry in ${every}s"
-      continue
-    fi
-    if openshell provider update "$MCP_PROVIDER_NAME" \
-         --credential "operator_token=$tok" >/dev/null 2>&1; then
-      log "re-stamp: $MCP_PROVIDER_NAME subject token refreshed"
-    else
-      log "re-stamp: provider update FAILED; intermediate exchange will start refusing"
-    fi
+    restamp_subject_token "re-stamp" || log "re-stamp: will retry in ${every}s"
   done
 }
 
@@ -309,8 +326,12 @@ role_watch_loop() {
     hash=$(kc_role_hash "$token" "$id")
     [ -z "$hash" ] && continue
     if [ "$hash" != "$last" ]; then
-      log "role watch: $MCP_USERNAME's tool roles changed; restarting Hermes"
+      log "role watch: $MCP_USERNAME's tool roles changed; re-stamping and restarting Hermes"
       last="$hash"
+      # Order matters: the re-stamp is what makes the change take effect on the
+      # next call (see restamp_subject_token); the restart only lets Hermes
+      # re-list its tools.
+      [ "${AGENT_IDENTITY_ATTESTED:-false}" = true ] && restamp_subject_token "role watch"
       restart_hermes || log "role watch: restart failed; Hermes keeps its old roles until it is restarted"
     fi
   done
