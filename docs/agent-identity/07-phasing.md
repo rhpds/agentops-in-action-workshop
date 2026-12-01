@@ -19,6 +19,11 @@ The cheapest test of the central claim, and the one that could invalidate everyt
 Everything here is applied **by hand via the Keycloak admin REST API** — because of the
 `--override=false` import Job, a chart change would not reach this tenant anyway.
 
+> **Since 2026-12-01** the same REST delta is applied by a PostSync Job in `tenant-platform`
+> (`templates/realm-identity.yaml`, running `files/apply-realm-identity.sh`), and the Keycloak CR
+> feature flags by a Job in `bootstrap-infra` (`templates/keycloak-features.yaml`). "By hand" below
+> describes how it was first proven, not how a cluster gets it now.
+
 1. **Audience mapper** on `mcp-gateway`'s dedicated scope: `oidc-audience-mapper`,
    `included.client.audience: hermes-agent`. Without it the exchange returns
    `400 "Client is not within the token audience"`.

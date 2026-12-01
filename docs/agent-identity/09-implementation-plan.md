@@ -315,6 +315,8 @@ works from a cold start. Keep a tenant on `0.0.2` as the control. Then run the e
 > refresher) and nothing else. A genuinely cold test needs a **newly provisioned** tenant. For
 > existing ones the realm half is covered by `apply-realm-identity.sh` instead — proven working and
 > idempotent on 2026-11-24, see [PROGRESS.md](PROGRESS.md).
+> **Since 2026-12-01** that script runs as a PostSync Job (`tenant-platform/templates/realm-identity.yaml`),
+> so an existing realm gets the delta from GitOps too; verified on ttb76's two pre-existing realms.
 
 **Status 2026-11-24:** the script is done and proven; **this Verify step has not been run.**
 
@@ -538,7 +540,9 @@ Three things were learned that the earlier draft of this stage got wrong or did 
 **The preview flags were not the blocker they were billed as.** Patching the RHDP-provisioned
 Keycloak CR with `spec.features.enabled: [spiffe, client-auth-federated]` took one `oc patch` and
 one restart, and the agent came back working. Treat it as a request to make of RHDP for a delivery
-cluster, but not as a research risk.
+cluster, but not as a research risk. **Since 2026-12-01 it is a Job in `bootstrap-infra`
+(`templates/keycloak-features.yaml`)**: a clean cluster (ttb76) came up with `features: null` and every
+tenant's realm-identity step failed, so the patch now lives in git and is a no-op where the flags are on.
 
 **`federated-jwt` is not in a realm imported before the flag went on.**
 `DefaultAuthenticationFlows.clientAuthFlow()` adds that execution to the built-in `clients` flow
