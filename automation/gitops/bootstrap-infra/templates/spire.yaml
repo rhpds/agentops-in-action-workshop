@@ -81,6 +81,10 @@ spec:
     connectionString: "/run/spire/data/datastore.sqlite3"
     maxOpenConns: 100
     maxIdleConns: 2
+    # The operator writes these two defaults back into the CR; declaring them
+    # keeps the live object equal to the rendered one.
+    connMaxLifetime: 0
+    disableMigration: "false"
   persistence:
     accessMode: ReadWriteOnce
     size: {{ $s.server.persistenceSize | quote }}

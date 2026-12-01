@@ -360,10 +360,12 @@ spire:
     storageClass: ""
     caKeyType: rsa-2048
     # Short-lived by design -- this is the point of SVIDs. An hour for X509,
-    # five minutes for JWT, matching the operator's defaults.
-    defaultX509Validity: 1h
-    defaultJWTValidity: 5m
-    caValidity: 24h
+    # five minutes for JWT, matching the operator's defaults. Spelled the way
+    # the operator normalises them (1h0m0s, not 1h), so Argo CD does not report
+    # the CR OutOfSync forever over a formatting difference.
+    defaultX509Validity: 1h0m0s
+    defaultJWTValidity: 5m0s
+    caValidity: 24h0m0s
   oidc:
     # Publishes /.well-known/openid-configuration and /keys for the trust
     # domain. This is the pivot for the whole agent-identity design: it is what
