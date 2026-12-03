@@ -78,6 +78,16 @@
 
     hc_mcp_servers: [control-mcp, maintenance-mcp, telemetry-mcp]
 
+    # How long TEN-BRG-01 waits for the bridge supervisor to finish its
+    # startup sequence before calling the log line missing. The bridge waits
+    # for full MCP federation and only then creates the MLflow experiment, so
+    # on a fresh tenant the "MLflow experiment ... is id" line can postdate
+    # everything else the healthcheck looks at. 20 x 30s = 10 minutes, and a
+    # settled tenant never waits at all — the loop ends the moment both lines
+    # are present. See the bridge-log gather in tenant-checks.yml.
+    hc_bridge_startup_retries: 20
+    hc_bridge_startup_delay: 30
+
     # Which API versions MCPServerRegistration might be served under, most
     # likely first. Both are asked for and whichever answers wins — see the
     # gather in tenant-checks.yml for why guessing one is unsafe.
