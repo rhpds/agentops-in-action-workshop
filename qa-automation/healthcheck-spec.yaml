@@ -436,7 +436,11 @@ checks:
     title: Bridge reached the gateway and created the MLflow experiment
     asserts: >-
       The hermes-openshell-bridge supervisor log contains a "gateway ready: N
-      tools" line and an "MLflow experiment <user> is id" line.
+      tools" line and an "MLflow experiment <user> is id" line. The log read
+      retries until both lines appear (hc_bridge_startup_retries x
+      hc_bridge_startup_delay, 10 minutes by default) because the bridge
+      creates the experiment only after full MCP federation, which can
+      postdate every other green signal on a fresh tenant.
     rationale: >-
       Two integrations that no resource status covers — the bridge's own
       federation wait and its per-participant MLflow experiment. The log line

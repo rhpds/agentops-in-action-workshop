@@ -178,6 +178,26 @@
   register: t_bridge_log
   failed_when: false
   when: t_pod_names.bridge | length > 0
+  # Waited for, not read once. The bridge supervisor's startup is
+  # asynchronous: it waits for the MCP gateway to federate every tool, and
+  # only then mints an MLflow token and creates the participant's
+  # experiment. On a freshly provisioned tenant every other signal can be
+  # green — pods Running, registrations Ready, 18/18 tools federated — while
+  # the bridge is still between those two steps, and a one-shot read here
+  # recorded TEN-BRG-01 "bridge log missing: mlflow-experiment" on 2 of 3
+  # first-run instances, passing on the manual re-run minutes later. That is
+  # an impatient healthcheck, not an unhealthy tenant.
+  #
+  # The wait ends the moment both TEN-BRG-01 lines are in the log, so a
+  # settled tenant pays nothing, and it is bounded: after the last retry the
+  # register holds the final read and the check below fails honestly. A
+  # bridge that will NEVER log the line (MLflow unreachable — "tracing is
+  # off") still fails, just ten minutes later.
+  until:
+    - "'gateway ready:' in (t_bridge_log.log | default(''))"
+    - "('MLflow experiment ' ~ hc_tenant ~ ' is id') in (t_bridge_log.log | default(''))"
+  retries: "{{ hc_bridge_startup_retries | int }}"
+  delay: "{{ hc_bridge_startup_delay | int }}"
 
 - name: "{{ hc_tenant }} | Extract MODEL_DEFAULT and MODEL_BASE_URL from the agent workloads"
   ansible.builtin.set_fact:
