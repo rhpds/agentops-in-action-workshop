@@ -590,6 +590,15 @@
     _fed: "{{ 'gateway ready:' in _log }}"
     _mlflow: "{{ ('MLflow experiment ' ~ hc_tenant ~ ' is id') in _log }}"
     _ok: "{{ _fed and _mlflow }}"
+    # The permanent variant, told apart from a bridge that is merely still
+    # starting (the gather above has already waited out the startup window by
+    # the time this runs). prepare_otel is best-effort and runs ONCE: if the
+    # MLflow API was not answering when the bridge reached that step, the
+    # supervisor logs "no MLflow experiment ...; tracing is off" and never
+    # retries, so no healthcheck re-run will ever pass. The remediation is a
+    # bridge restart, and saying so here is the difference between an operator
+    # re-running the healthcheck forever and fixing the tenant.
+    _gave_up: "{{ 'tracing is off' in _log }}"
     # "waiting for the participant to start Hermes in sandbox hermie" is the
     # correct provisioned state — the agent is unsandboxed at baseline and the
     # participant sandboxes it in module 2.
@@ -597,7 +606,9 @@
       {{ _ok | ternary('bridge federated the gateway and created the MLflow experiment',
          'bridge log missing: '
          ~ (([] + (['gateway-ready'] if not _fed else []) + (['mlflow-experiment'] if not _mlflow else [])) | join(', ')
-            if t_pod_names.bridge else 'no running bridge pod')) }}
+            if t_pod_names.bridge else 'no running bridge pod')
+         ~ (' — the bridge gave up at startup ("tracing is off") and never retries; restart the bridge pod to re-create the experiment'
+            if (_gave_up and not _mlflow) else '')) }}
 
 - name: "Record TEN-SEC-01 — agent credentials are present"
   ansible.builtin.set_fact:

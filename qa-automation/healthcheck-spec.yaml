@@ -447,7 +447,13 @@ checks:
       "waiting for the participant to start Hermes in sandbox hermie" is the
       correct provisioned state and is not a failure: the agent is unsandboxed
       at baseline and the participant sandboxes it in module 2.
-    remediation: "`oc -n <user>-agentops logs deploy/hermes-openshell-bridge -c supervisor`"
+    remediation: >-
+      `oc -n <user>-agentops logs deploy/hermes-openshell-bridge -c supervisor`.
+      If the log says "tracing is off", the bridge's one-shot MLflow setup
+      ran before the MLflow API was answering and never retried — restart
+      the bridge pod (`oc -n <user>-agentops delete pod -l
+      app.kubernetes.io/name=hermes-openshell-bridge`) and it will create
+      the experiment on the way back up.
 
   - id: TEN-SEC-01
     scope: tenant
