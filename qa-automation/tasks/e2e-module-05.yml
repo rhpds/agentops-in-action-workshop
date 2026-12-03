@@ -126,15 +126,23 @@
     pod: "{{ e2e_bridge_pod }}"
     container: cli
     command: "openshell sandbox exec --name {{ e2e_sandbox }} -- cat /sandbox/.hermes/skills/read-safety-docs/SKILL.md"
-  register: m5_skill
+  # A DIFFERENT register name from the first read, deliberately. A skipped
+  # task still writes its register, and writing it over the first read's
+  # result replaced a perfectly good stdout with {skipped: true} — the
+  # assertion below then judged an empty string and E2E-M5-01 failed on
+  # every HEALTHY tenant, which is exactly backwards. Observed on the first
+  # live run with the self-heal in place (tenant user-lx6pf, c4mq2): the
+  # reseed skipped because the skill was fine, the re-read skipped with it,
+  # and the check reported the skill missing.
+  register: m5_skill_reread
   changed_when: false
   failed_when: false
 
 - name: "M5 | E2E-M5-01 — the skill must be installed and carry the docs URL"
   ansible.builtin.assert:
     that:
-      - "'read-safety-docs' in (m5_skill.stdout | default(''))"
-      - "e2e_docs_host in (m5_skill.stdout | default(''))"
+      - "'read-safety-docs' in _skill_md"
+      - "e2e_docs_host in _skill_md"
     fail_msg: >-
       E2E-M5-01 FAILED (module-05): the read-safety-docs skill is missing from
       the sandbox or no longer names {{ e2e_docs_host }}, and reseeding it from
@@ -145,6 +153,12 @@
       steps from module 2.
     success_msg: >-
       E2E-M5-01 passed — read-safety-docs installed, source {{ e2e_docs_host }}
+  # The re-read runs only after a reseed; when it is skipped, the first
+  # read's result is the one to judge.
+  vars:
+    _skill_md: >-
+      {{ (m5_skill_reread.stdout | default('')) if (m5_skill_reread is not skipped)
+         else (m5_skill.stdout | default('')) }}
 
 # ── E2E-M5-02 — the lookup is blocked before the policy change ─────────────
 
