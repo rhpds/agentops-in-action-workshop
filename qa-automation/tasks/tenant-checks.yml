@@ -173,7 +173,20 @@
     api_version: v1
     kind: Pod
     namespace: "{{ t_ns }}"
-    name: "{{ t_pod_names.bridge }}"
+    # Selected by label, not by the pod name pinned at scan time. Restarting
+    # the bridge pod is this check's own remediation for the "tracing is off"
+    # variant, and the wait below is useless if it keeps reading a pod that
+    # was deleted mid-wait: observed on 8wgrp, where a bridge restarted
+    # during the window exhausted its retries against the dead pod's name
+    # while its replacement logged the experiment line nobody read
+    # ("gateway-ready, mlflow-experiment" both reported missing).
+    # label_selectors re-resolves the pod on every attempt, so the wait
+    # follows the replacement. No field_selectors alongside it: k8s_log with
+    # both returns an empty log silently (verified live on c4mq2), and a
+    # terminating pod only outlives its replacement for seconds anyway,
+    # well inside the 30s poll interval.
+    label_selectors:
+      - app.kubernetes.io/name=hermes-openshell-bridge
     container: supervisor
   register: t_bridge_log
   failed_when: false
