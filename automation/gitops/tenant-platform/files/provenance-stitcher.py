@@ -176,26 +176,55 @@ def hosts():
     return rows
 
 
-def parent_span(trace_id, tool):
-    """The agent's own span for this tool call, else the trace root.
+def span_ns(s, key):
+    try:
+        return int(s.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def parent_span(trace_id, tool, start_ns, end_ns):
+    """(ready, parent_span_id) for the agent's own span of this tool call.
 
     get-trace-artifact is the endpoint the MLflow UI uses; the documented API
     returns trace_info with no spans at all, so there is no supported
-    alternative. Best-effort: on failure the span still attaches, at the root.
+    alternative.
+
+    `ready` is False for "ask again", never "no parent". MLflow ingests a
+    turn's spans in batches and the ROOT span arrives LAST -- measured at up
+    to 2.3s after the first children, while the trace is already searchable
+    with a partial duration. Attaching inside that window found neither the
+    tool span nor a root to fall back to, and emitted the gateway span with no
+    parent at all, which MLflow files as a SECOND ROOT of the trace. Nothing
+    re-parents it afterwards, so the record was wrong permanently: seen on a
+    turn whose second tool call ended 0.8s before the drain. The absence of a
+    root span therefore means the turn is still being written, and the caller
+    requeues rather than guessing.
     """
     try:
         d = api("GET", "/mlflow/ajax-api/2.0/mlflow/get-trace-artifact?request_id=" + trace_id)
     except Exception as e:
-        log("span fetch failed for %s: %s" % (trace_id, e))
-        return None
+        log("span fetch failed for %s: %s (will retry)" % (trace_id, e))
+        return False, None
     spans = d.get("spans") or []
-    for s in spans:  # hermes_otel names these tool.mcp_gateway_<prefix>_<tool>
-        if tool and s.get("name", "").endswith(tool):
-            return as_hex(s.get("span_id"))
-    for s in spans:
-        if not s.get("parent_span_id"):
-            return as_hex(s.get("span_id"))
-    return None
+    root = next((s for s in spans if not s.get("parent_span_id")), None)
+    if root is None:
+        return False, None
+    # hermes_otel names these tool.mcp_gateway_<prefix>_<tool>. Prefer the
+    # candidate that BRACKETS this gateway request in time: two calls of the
+    # same tool in one turn share a name, and only the clock separates them.
+    named = [s for s in spans if tool and s.get("name", "").endswith(tool)]
+    inner = (end_ns or start_ns)
+    bracketing = [s for s in named
+                  if span_ns(s, "start_time_unix_nano") <= start_ns
+                  and inner <= span_ns(s, "end_time_unix_nano")]
+    # Innermost first, so a nested same-name span wins over its ancestor.
+    bracketing.sort(key=lambda s: span_ns(s, "end_time_unix_nano") - span_ns(s, "start_time_unix_nano"))
+    if not named:
+        # The trace is complete and carries no span for this tool: the root is
+        # the honest place for it.
+        return True, as_hex(root.get("span_id"))
+    return True, as_hex((bracketing or named)[0].get("span_id"))
 
 
 def emit(trace_hex, parent_hex, item, service):
@@ -252,8 +281,17 @@ def drain():
             emit(item["trace_id"], None, item, "waterplant-unmatched")
             done.append(item); orphaned += 1
             continue
-        emit(host["id"][3:], parent_span(host["id"], item["attrs"].get("waterplant.tool")),
-             item, host["service"])
+        ready, parent = parent_span(host["id"], item["attrs"].get("waterplant.tool"),
+                                    item["start_ns"], item["end_ns"])
+        if not ready:
+            # Its turn is still being written: the tool span to hang this on,
+            # or the root, has not reached MLflow yet. Try again next tick.
+            if now - item["received"] < UNMATCHED_TIMEOUT:
+                continue
+            emit(item["trace_id"], None, item, "waterplant-unmatched")
+            done.append(item); orphaned += 1
+            continue
+        emit(host["id"][3:], parent, item, host["service"])
         # Span attributes are not searchable from the trace list; tags are.
         tag(host["id"], "waterplant.actor", item["attrs"].get("waterplant.actor", ""))
         done.append(item); attached += 1

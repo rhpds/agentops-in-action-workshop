@@ -286,6 +286,23 @@ in the collector pod, matches each gateway trace to the agent turn whose
 `[request_time, request_time + execution_duration]` window contains it, re-emits it with
 `traceId` = the agent's and `parentSpanId` = that `tool.*` span, then deletes the gateway trace.
 
+Two separate matches, and the second one has to wait. Finding the *turn* is the time-window test
+above. Finding the *`tool.*` span inside it* needs that span to have reached MLflow, and it may
+not have: MLflow makes a trace searchable with a partial `execution_duration` while the turn is
+still being written, and ingests its spans in batches with the **root span last**. Measured on
+ngzqj 2026-12-03, from the moment the trace became searchable: first children +0.03s, a second
+`tool.*` span +1.38s, the root `agent` span +2.27s. So the stitcher treats a missing root as
+"too early", requeues, and asks again on the next tick, up to `unmatchedTimeoutSeconds`. It then
+prefers the `tool.*` span whose start and end *bracket* this gateway request, so two calls of the
+same tool in one turn land under the right one.
+
+This is not hypothetical tidiness: before the wait existed, a gateway span that arrived in that
+window found neither its `tool.*` span nor a root to fall back on and was emitted with **no
+parent at all**, which MLflow files as a *second root* of the trace, permanently. The symptom was
+the last tool call of a multi-tool turn showing `gateway verified: <tool>` at the top of the tree
+instead of under its tool span - seen on a turn whose second tool span ended 0.82s before the
+stitcher drained, with the attach running 0.94s *before* the turn completed.
+
 **Result**, measured:
 
 ```
@@ -358,9 +375,17 @@ participant's experiment. Measured:
 | **collector → stitcher (current)** | **never** | **8.1s** |
 
 The delays in the first two rows were entirely self-inflicted: a 5s collector `batch.timeout`,
-then a `settleSeconds` wait invented to let the agent's trace appear. That wait bought nothing —
-the matcher already handles a missing host by retrying, and measurement showed the agent's trace
-was in MLflow **4.0s** after the turn started, *before* the gateway span had even been exported.
+then a `settleSeconds` wait invented to let the agent's trace appear. Dropping the fixed wait was
+right - the matcher handles a missing host by retrying, and the agent's trace was in MLflow
+**4.0s** after the turn started, *before* the gateway span had even been exported.
+
+> **Correction (2026-12-03).** The measurement behind that last clause was of the *trace*, not of
+> its *spans*, and the two are not the same thing. A searchable trace can still be missing the
+> `tool.*` span the gateway record has to hang on, and missing its root span - both arrive in
+> later batches. Reasoning from "the trace is there" to "we can attach now" is what produced the
+> parentless-span bug described in step 3 above. The fixed `settleSeconds` wait is still the wrong
+> instrument; the right one is the condition the stitcher now checks per attempt (is the root span
+> present yet?), which costs nothing when the spans have already landed.
 
 Routing the collector to the stitcher removes the loose trace entirely rather than shortening it,
 and removes the poll interval from the path: the arrival of a span is the trigger. It also drops

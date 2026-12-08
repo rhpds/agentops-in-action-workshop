@@ -2998,6 +2998,17 @@ sound for a concurrent agent, which is why the stitcher checks containment rathe
 The gateway spans' own detail is discarded with the deleted trace and survives only in the access
 log — which is why that log stays. `provenance.stitch.deleteAfterFold=false` keeps both.
 
+**Correction (2026-12-03).** "Checks containment rather than nearest" was true of the match from
+a gateway span to the *turn*, but not of the match to the `tool.*` span inside that turn, which
+was done by tool name alone and attached on the first attempt. Two consequences, both since
+fixed in `files/provenance-stitcher.py`: two calls of the same tool in one turn both landed under
+the first one; and because MLflow ingests a turn's spans in batches with the **root span last**
+(measured +2.27s after the first children, while the trace was already searchable), a gateway
+span arriving in that window found no `tool.*` span and no root, was emitted with no parent, and
+MLflow filed it as a second root of the trace - permanently. The stitcher now treats a missing
+root as "too early" and requeues, then parents to the `tool.*` span that brackets the request. So
+containment is now the rule at both levels, and the attach waits for the turn to be written.
+
 **Shipped:** `provenance.toolCallsOnly`, `provenance.stitch.{enabled,intervalSeconds,settleSeconds,deleteAfterFold}`,
 `files/provenance-stitcher.py`, the `groupbyattrs` processor, and `policy.provenanceStitch`
 forwarded from bootstrap-tenant. Test residue cleaned: 26 orphan gateway traces deleted, the hop-1
