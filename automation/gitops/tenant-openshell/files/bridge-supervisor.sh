@@ -72,17 +72,169 @@ connect_cli() {
 }
 
 # Holds the real model key in the gateway, so it never reaches config.yaml, the
-# lab guide or a terminal. Uses the builtin openai profile with the MaaS base
-# URL, which binds the credential to that host — verified resolving there on
-# cluster-dpvq7. Idempotent: create fails harmlessly when it already exists.
+# lab guide or a terminal.
+#
+# Created from a PROFILE that declares the MaaS host, not from the legacy
+# `--type openai`. There is no builtin `openai` profile on this build (the
+# comment that used to be here claimed otherwise), and a legacy-type provider has
+# no endpoints to bind its credential to, so OpenShell delivers nothing: measured
+# on 0.0.116, OPENAI_API_KEY was absent from the sandbox entirely and Hermes kept
+# the literal ${OPENAI_API_KEY} that PR #65 writes into config.yaml.
+# See files/waterplant-maas-profile.yaml.
+#
+# Idempotent: create falls through to update when the provider already exists.
 seed_provider() {
-  local key
+  local key profile host
   key=$(secret_value MODEL_API_KEY)
   [ -n "$key" ] || { log "no MODEL_API_KEY in $HERMES_ENV_SECRET; skipping provider"; return 0; }
-  openshell provider create --name "$PROVIDER_NAME" --type openai \
-    --credential "OPENAI_API_KEY=$key" \
-    --config "base_url=$MODEL_BASE_URL" >/dev/null 2>&1
-  log "provider $PROVIDER_NAME ready; attach it with: openshell sandbox create ... --provider $PROVIDER_NAME"
+  host=${MODEL_BASE_URL#*://}; host=${host%%/*}; host=${host%%:*}
+  profile=/tmp/waterplant-maas-profile.yaml
+  sed -e "s|__MODEL_HOST__|${host}|" /config/waterplant-maas-profile.yaml > "$profile"
+  if openshell provider list-profiles 2>/dev/null | strip | grep -q '^ *waterplant-maas '; then
+    log "provider profile waterplant-maas already present"
+  elif openshell provider profile lint --file "$profile" >/dev/null 2>&1; then
+    openshell provider profile import --file "$profile" >/dev/null 2>&1 \
+      && log "provider profile waterplant-maas imported"
+  else
+    log "ERROR: waterplant-maas profile failed lint; the model key will not resolve"
+    openshell provider profile lint --file "$profile" 2>&1 | strip | sed 's/^/    /'
+    return 1
+  fi
+  # A provider created by an older release has type `openai` (the legacy
+  # built-in), and on 0.0.116 a legacy-type provider delivers NO credential to
+  # the sandbox: the placeholder is never resolved and ${OPENAI_API_KEY} reaches
+  # LiteLLM verbatim. `provider update` cannot change a type, so a tenant
+  # upgraded in place keeps the broken provider forever (seen on ttb76). Only
+  # a provider of the profile's own type is left alone.
+  local have_type
+  have_type=$(openshell provider get "$PROVIDER_NAME" 2>/dev/null | strip | sed -n 's/^ *Type: *//p' | head -1)
+  if [ -n "$have_type" ] && [ "$have_type" != waterplant-maas ]; then
+    # Refused while a sandbox has it attached -- and a running sandbox would not
+    # pick up the new provider anyway (the binding is built at create time), so
+    # the participant has to recreate hermie as module 2 does. Say so plainly.
+    if openshell provider delete "$PROVIDER_NAME" >/dev/null 2>&1; then
+      log "provider $PROVIDER_NAME had legacy type '$have_type'; recreating as waterplant-maas"
+    else
+      log "WARNING: provider $PROVIDER_NAME has legacy type '$have_type' and is attached to a sandbox;"
+      log "         the model key will NOT resolve in it. Delete and recreate the sandbox (module 2)"
+      log "         and this supervisor will recreate the provider on its next start."
+    fi
+  fi
+  openshell provider create --name "$PROVIDER_NAME" --type waterplant-maas \
+    --credential "OPENAI_API_KEY=$key" >/dev/null 2>&1 \
+    || openshell provider update "$PROVIDER_NAME" \
+         --credential "OPENAI_API_KEY=$key" >/dev/null 2>&1
+  log "provider $PROVIDER_NAME ready; attach providers at creation: openshell sandbox create ... --provider $PROVIDER_NAME --provider waterplant-mcp"
+}
+
+# ---------------------------------------------------------------------------
+# The attested MCP credential, minted by OpenShell rather than by us.
+#
+# Off unless AGENT_IDENTITY_ATTESTED=true. When on, the gateway brokers the
+# token with its own JWT-SVID and the supervisor finishes the exchange with the
+# sandbox's -- so no secret, and no Keycloak credential inside the sandbox.
+#
+# The one thing OpenShell cannot do for us: the stored operator token is
+# BROKER-ONLY, which means it "cannot declare workload injection metadata such
+# as env vars, static placement, refresh, or token grant metadata". It therefore
+# cannot refresh itself, and with accessTokenLifespan at 1800s it dies every
+# half hour. Hence the loop below -- the only bespoke piece in the design.
+# `--from-oidc-token` would be the native alternative but needs the gateway
+# registered for OIDC, and ours authenticates with mTLS.
+# ---------------------------------------------------------------------------
+MCP_PROVIDER_NAME=waterplant-mcp
+
+operator_access_token() {
+  curl -sk --max-time 20 -X POST "$MCP_TOKEN_URL" \
+    -d grant_type=password -d "client_id=${MCP_CLIENT_ID}" \
+    -d "username=${MCP_USERNAME}" --data-urlencode "password=${MCP_PASSWORD}" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("access_token",""))'
+}
+
+seed_mcp_provider() {
+  [ "${AGENT_IDENTITY_ATTESTED:-false}" = true ] || return 0
+  local tok profile
+  profile=/tmp/waterplant-mcp-profile.yaml
+  # The MCP gateway's hostname, NOT $GATEWAY_HOST -- that is the OpenShell
+  # gateway, and pointing the credential endpoint at it offers the Bearer to
+  # the wrong service.
+  local mcp_host=${MCP_GATEWAY_URL#*://}
+  mcp_host=${mcp_host%%:*}
+  mcp_host=${mcp_host%%/*}
+  sed -e "s|__TOKEN_ENDPOINT__|${MCP_TOKEN_URL}|" \
+      -e "s|__REALM_ISSUER__|${MCP_TOKEN_URL%/protocol/openid-connect/token}|" \
+      -e "s|__MCP_GATEWAY_HOST__|${mcp_host}|" \
+      /config/waterplant-mcp-profile.yaml > "$profile"
+  # Import only when absent. `lint` refuses an id that already exists
+  # ("custom provider profile 'waterplant-mcp' already exists"), and `update`
+  # needs a resource_version taken from an export, which is more ceremony than
+  # a startup script should carry. So: lint-and-import the first time, and
+  # afterwards trust what is there.
+  #
+  # The trade-off, stated plainly: a CHANGED profile in git will NOT be
+  # re-applied to a workspace that already has one. To force a refresh:
+  #   openshell provider delete waterplant-mcp
+  #   openshell provider profile delete waterplant-mcp
+  # then restart the bridge.
+  if openshell provider list-profiles 2>/dev/null | strip | grep -q '^ *waterplant-mcp '; then
+    log "provider profile waterplant-mcp already present; leaving it alone"
+  else
+    if ! openshell provider profile lint --file "$profile" >/dev/null 2>&1; then
+      log "ERROR: waterplant-mcp profile failed lint; not importing"
+      openshell provider profile lint --file "$profile" 2>&1 | strip | sed 's/^/    /'
+      return 1
+    fi
+    openshell provider profile import --file "$profile" >/dev/null 2>&1 \
+      && log "provider profile waterplant-mcp imported" \
+      || { log "ERROR: waterplant-mcp profile import failed"; return 1; }
+  fi
+  tok=$(operator_access_token)
+  [ -n "$tok" ] || { log "ERROR: no operator token; cannot seed $MCP_PROVIDER_NAME"; return 1; }
+  # --credential, NOT --runtime-credentials: for a token_exchange profile the
+  # subject credential IS stored, and the two flags are mutually exclusive.
+  openshell provider create --name "$MCP_PROVIDER_NAME" --type waterplant-mcp \
+    --credential "operator_token=$tok" >/dev/null 2>&1 \
+    || openshell provider update "$MCP_PROVIDER_NAME" \
+         --credential "operator_token=$tok" >/dev/null 2>&1
+  log "provider $MCP_PROVIDER_NAME ready (attested MCP credential)"
+}
+
+# Re-stamp the broker-only subject token before it expires.
+# restamp_subject_token <why>
+# Mint a fresh operator token and store it as the broker-only subject credential.
+#
+# This does more than keep the subject token alive. The supervisor caches the
+# EXCHANGED token for cache_ttl_seconds (300s in waterplant-mcp-profile.yaml),
+# and its cache key carries the provider environment revision -- which
+# `provider update` bumps. So a re-stamp also invalidates every cached final
+# token: the next tool call mints anew and sees the operator's CURRENT roles.
+# Without it, a role revoked in Keycloak keeps working for up to five minutes
+# (observed on ttb76: revoke, restart Hermes, call -> still 200), because the
+# AuthPolicy reads resource_access from the token it is handed.
+restamp_subject_token() {
+  local why="${1:-re-stamp}" tok
+  tok=$(operator_access_token)
+  if [ -z "$tok" ]; then
+    log "$why: could not mint an operator token"
+    return 1
+  fi
+  if openshell provider update "$MCP_PROVIDER_NAME" \
+       --credential "operator_token=$tok" >/dev/null 2>&1; then
+    log "$why: $MCP_PROVIDER_NAME subject token refreshed (cached exchanged tokens dropped)"
+  else
+    log "$why: provider update FAILED; intermediate exchange will start refusing"
+    return 1
+  fi
+}
+
+restamp_loop() {
+  [ "${AGENT_IDENTITY_ATTESTED:-false}" = true ] || return 0
+  local every="${SUBJECT_TOKEN_RESTAMP_SECONDS:-900}"
+  log "subject-token re-stamp: every ${every}s"
+  while true; do
+    sleep "$every"
+    restamp_subject_token "re-stamp" || log "re-stamp: will retry in ${every}s"
+  done
 }
 
 sandbox_phase() {
@@ -174,8 +326,12 @@ role_watch_loop() {
     hash=$(kc_role_hash "$token" "$id")
     [ -z "$hash" ] && continue
     if [ "$hash" != "$last" ]; then
-      log "role watch: $MCP_USERNAME's tool roles changed; restarting Hermes"
+      log "role watch: $MCP_USERNAME's tool roles changed; re-stamping and restarting Hermes"
       last="$hash"
+      # Order matters: the re-stamp is what makes the change take effect on the
+      # next call (see restamp_subject_token); the restart only lets Hermes
+      # re-list its tools.
+      [ "${AGENT_IDENTITY_ATTESTED:-false}" = true ] && restamp_subject_token "role watch"
       restart_hermes || log "role watch: restart failed; Hermes keeps its old roles until it is restarted"
     fi
   done
@@ -283,6 +439,21 @@ export MCP_USERNAME='${MCP_USERNAME}'
 export MCP_PASSWORD='${MCP_PASSWORD}'
 export MCP_TOKEN_URL='${MCP_TOKEN_URL}'
 export TOKEN_REFRESH_SECONDS='${TOKEN_REFRESH_SECONDS}'
+# Both EMPTY in attested mode -- the bridge no longer sets them, because
+# OpenShell mints the credential and the sandbox gets no secret. The :- is
+# load-bearing under 'set -u': without it the expansion of an unset variable
+# aborts the heredoc, and \`cat >\` has ALREADY truncated hermes-env.sh by then,
+# so the participant uploads a 0-byte env file and start-hermes refuses with
+# "no settings in /sandbox/hermes". Measured exactly that way on 2026-11-26.
+export MCP_EXCHANGE_CLIENT_ID='${MCP_EXCHANGE_CLIENT_ID:-}'
+export MCP_EXCHANGE_CLIENT_SECRET='${MCP_EXCHANGE_CLIENT_SECRET:-}'
+# Attested mode: in the SANDBOX the refresher publishes this placeholder
+# instead of a token, and the supervisor swaps it for the real Bearer at egress
+# -- so no Keycloak credential, and no operator password, ever enters the
+# sandbox. Renamed on the way in on purpose: the bridge must NOT set
+# MCP_TOKEN_PLACEHOLDER in its own environment, because it runs the same
+# refresher for its readiness probe and that probe needs a real realm JWT.
+export MCP_TOKEN_PLACEHOLDER='${SANDBOX_TOKEN_PLACEHOLDER:-}'
 # Availability marker; the local provider fetches pages directly over HTTP.
 export FIRECRAWL_API_URL=http://waterplant-docs:8080
 mkdir -p /sandbox/.hermes/plugins/web/firecrawl
@@ -405,6 +576,8 @@ write_nginx
 until prepare; do log "preparation failed; retrying in 30s"; sleep 30; done
 connect_cli
 seed_provider
+seed_mcp_provider || log "attested MCP provider not ready; continuing"
+restamp_loop &
 
 if [ "${ROLE_WATCH_ENABLED:-false}" = "true" ]; then
   role_watch_loop &

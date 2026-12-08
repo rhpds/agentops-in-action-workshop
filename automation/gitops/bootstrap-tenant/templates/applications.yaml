@@ -106,8 +106,82 @@ spec:
         # This participant's own MCP Gateway, and the Keycloak it trusts.
         - name: mcpGateway.enabled
           value: {{ .Values.platform.mcpGateway | quote }}
+        # Stage 9 provenance: the per-tenant OTLP collector that carries the
+        # gateway's verified actor into MLflow. Forwarded from the SAME value
+        # as the policy side below, because the two halves are useless apart:
+        # a collector with nothing exporting to it is a wasted pod, and a
+        # gateway exporting to a collector that is not there drops spans with
+        # no error anywhere.
+        #
+        # AND-ed with agentIdentity.enabled: without the exchange there is
+        # no verified actor to carry, so the collector would be a pod doing
+        # nothing. The policy half below is already inside that gate.
+        - name: provenance.enabled
+          value: {{ and .Values.policy.provenanceEnabled .Values.keycloak.agentIdentity.enabled | quote }}
+        # Fold the gateway's provenance traces into the agent's own trace
+        # and delete the originals. Without it a participant gets their turn
+        # plus one gateway trace per tool call, sorted in among it -- correct
+        # but unreadable. Its own value so it can be turned off for debugging
+        # without turning provenance off.
+        - name: provenance.stitch.enabled
+          value: {{ and .Values.policy.provenanceEnabled .Values.policy.provenanceStitch | quote }}
         - name: keycloak.host
           value: {{ $keycloakHost | quote }}
+        {{- if .Values.keycloak.agentIdentity.enabled }}
+        # Forwarded from ONE place on purpose. tenant-platform creates this
+        # client in the realm; tenant-openshell hands its secret to the
+        # in-sandbox refresher. If the two ever disagree the exchange fails
+        # 401 with nothing naming the cause, so both read the same value here.
+        - name: keycloak.agentIdentity.enabled
+          value: "true"
+        - name: keycloak.agentIdentity.clientId
+          value: {{ .Values.keycloak.agentIdentity.clientId | quote }}
+        - name: keycloak.agentIdentity.clientSecret
+          value: {{ .Values.keycloak.agentIdentity.clientSecret | quote }}
+        {{- with .Values.keycloak.agentIdentity.federated }}
+        # The attested replacement for that secret. Only tenant-platform needs
+        # these -- they shape the realm import, not the refresher -- but they
+        # live here with the rest of the agent identity so a future cluster is
+        # configured from one block. Verified on 2026-11-24: the exchange
+        # succeeds with no secret anywhere. See docs/agent-identity/ Stage 8.
+        - name: keycloak.agentIdentity.federated.enabled
+          value: {{ .enabled | quote }}
+        {{- if .enabled }}
+        - name: keycloak.agentIdentity.federated.trustDomain
+          value: {{ .trustDomain | quote }}
+        - name: keycloak.agentIdentity.federated.idpAlias
+          value: {{ .idpAlias | quote }}
+        {{- with .bundleEndpoint }}
+        - name: keycloak.agentIdentity.federated.bundleEndpoint
+          value: {{ . | quote }}
+        {{- end }}
+        - name: keycloak.agentIdentity.federated.brokerClientId
+          value: {{ .brokerClientId | quote }}
+        {{- with .brokerSpiffeId }}
+        - name: keycloak.agentIdentity.federated.brokerSpiffeId
+          value: {{ . | quote }}
+        {{- end }}
+        {{- with .agentSpiffeId }}
+        - name: keycloak.agentIdentity.federated.agentSpiffeId
+          value: {{ . | quote }}
+        {{- end }}
+        - name: keycloak.agentIdentity.federated.perToolScopes
+          value: {{ .perToolScopes | quote }}
+        {{- if kindIs "string" .delegableTools }}
+        - name: keycloak.agentIdentity.federated.delegableTools
+          value: {{ .delegableTools | quote }}
+        {{- else }}
+        {{- range $i, $t := .delegableTools }}
+        - name: {{ printf "keycloak.agentIdentity.federated.delegableTools[%d]" $i }}
+          value: {{ $t | quote }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- else }}
+        - name: keycloak.agentIdentity.enabled
+          value: "false"
+        {{- end }}
         # Where Hermes runs. With openshell, templates/openshell.yaml deploys the
         # sandbox and its bridge, and the console is pointed at the bridge.
         - name: agent.hermes.runtime
@@ -203,6 +277,50 @@ spec:
         # so the comment was the stale half.)
         - name: mcpGateway.enforced
           value: {{ .Values.policy.mcpGatewayEnforced | quote }}
+        {{- if .Values.keycloak.agentIdentity.enabled }}
+        # The intersection half: require the caller to be the agent as well as
+        # the operator holding the tool role. Forwarded alongside
+        # agentIdentity so it can never be switched on without the exchange
+        # that makes it satisfiable -- that combination refuses every tool
+        # call, because the agent would still present a plain operator token.
+        - name: mcpGateway.agentIdentityEnforced
+          value: {{ .Values.policy.agentIdentityEnforced | quote }}
+        # Stage 9 provenance: Authorino injects the verified actor and the
+        # gateway writes it to its access log. Forwarded from the same gate as
+        # agentIdentityEnforced because it is only meaningful once the
+        # exchange names both principals -- before that the actor chain would
+        # carry the shared public client as the agent and assert nothing.
+        - name: mcpGateway.provenance.enabled
+          value: {{ .Values.policy.provenanceEnabled | quote }}
+        # The OTLP half. collectorAuthority is derived, not configured: it is
+        # the Service tenant-platform's provenance-collector template creates,
+        # and inventing a second place to spell it would only let the two
+        # drift.
+        - name: mcpGateway.provenance.tracing.enabled
+          value: {{ .Values.policy.provenanceEnabled | quote }}
+        - name: mcpGateway.provenance.tracing.collectorAuthority
+          value: {{ printf "mcp-provenance-collector.%s.svc.cluster.local:4318" (include "tenant.namespace" .) | quote }}
+        {{- with .Values.keycloak.agentIdentity.federated }}
+        # The policy's azp predicate must name whichever client signs the FINAL
+        # exchange. Forwarded from the same block tenant-platform reads, so the
+        # predicate and the client it matches can never drift apart.
+        - name: keycloak.agentIdentity.federated.enabled
+          value: {{ .enabled | quote }}
+        {{- if .enabled }}
+        - name: keycloak.agentIdentity.federated.trustDomain
+          value: {{ .trustDomain | quote }}
+        {{- with .agentSpiffeId }}
+        - name: keycloak.agentIdentity.federated.agentSpiffeId
+          value: {{ . | quote }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        - name: keycloak.agentIdentity.clientId
+          value: {{ .Values.keycloak.agentIdentity.clientId | quote }}
+        {{- else }}
+        - name: mcpGateway.agentIdentityEnforced
+          value: "false"
+        {{- end }}
         # Whether this participant has a gateway at all. Without one, the
         # PostSync Job that restarts the gateway and agent has nothing to do.
         - name: mcpGateway.enabled

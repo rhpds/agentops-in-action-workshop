@@ -143,6 +143,78 @@ docs:
 # and token-exchange over HTTP (§D3). `hint` is what the gateway's
 # discover_tools meta-tool returns to help an agent choose a server.
 # ---------------------------------------------------------------------------
+# Stage 9 -- provenance. The OTLP forwarder that carries the gateway's verified
+# actor into MLflow. See templates/provenance-collector.yaml for why a pod is
+# needed at all, and docs/agent-identity/13-tool-path-components.md for the
+# component-by-component reasoning behind doing this at the gateway.
+#
+# The two policy-side halves live in tenant-policy under its own
+# mcpGateway.provenance.enabled: the AuthPolicy that injects the actor, and the
+# EnvoyFilter that logs and traces it. bootstrap-tenant forwards both from one
+# place so they cannot drift apart -- a collector with nothing exporting to it
+# is a wasted pod, and a gateway exporting to a collector that is not there
+# drops spans silently.
+provenance:
+  # ON by default: the evidence layer is part of the lab's baseline, not an
+  # add-on. Costs one pod per tenant (collector + stitcher in one pod,
+  # ~15m CPU / ~112Mi requested), which is the price of every tool call
+  # being attributable.
+  enabled: true
+  # Red Hat's build of the OpenTelemetry Collector. Verified to pull on an RHDP
+  # cluster and to ship the three components this needs: the otlp receiver, the
+  # otlphttp exporter and the bearertokenauth extension (otelcol 0.140.1).
+  # There is no OpenTelemetry operator on these clusters, so this is a plain
+  # Deployment rather than an OpenTelemetryCollector CR.
+  collectorImage: registry.redhat.io/rhosdt/opentelemetry-collector-rhel8:latest
+  # Resolves the MLflow experiment id before the collector starts. Only needs
+  # python3 and the service CA; the UBI python image is already pulled on these
+  # clusters for other workloads.
+  resolverImage: registry.access.redhat.com/ubi9/python-311:latest
+  # warn keeps the log quiet in a workshop. Set to info or debug when checking
+  # whether spans are actually leaving -- the collector reports export failures
+  # at warn, but says nothing on success.
+  logLevel: warn
+  # Also print every span, attributes included, to the collector's log. Off
+  # by default -- it is verbose. Turn it on to answer "is the gateway actually
+  # tagging the actor?", which MLflow's API cannot answer directly: it returns
+  # trace_info without spans, so a missing attribute looks like a present one.
+  debugExporter: false
+  # Export only spans that are an authorized tool call. On by default: the
+  # gateway traces BOTH hops of every call, and hop 1 (the public /mcp
+  # listener) has no tool name and no injected actor, so it would put an empty
+  # second trace beside every real one in the participant's experiment.
+  # Turning this off keeps every hop, including 401s at the public listener.
+  toolCallsOnly: true
+  # Fold each gateway provenance trace into the agent's own trace, then
+  # delete the original -- so the participant sees ONE trace per turn carrying
+  # waterplant.actor and a waterplant.verified_calls list, instead of their
+  # turn plus a gateway trace per tool call sorted in among it.
+  #
+  # This is a post-hoc join, and it has to be: the agent emits no W3C trace
+  # context and the MCP broker forwards no unknown headers, so the two traces
+  # cannot be linked at source and the broker is not ours to change.
+  stitch:
+    # ON with the rest of provenance. Without it the collector exports gateway
+    # spans straight to MLflow, which works but gives the participant their own
+    # trace PLUS a loose gateway trace per tool call sorted in among it. The
+    # whole point of the sidecar is that there is one trace per turn.
+    enabled: true
+    # The collector exports to this port on localhost instead of to MLflow,
+    # so no loose gateway trace is ever created.
+    receiverPort: 4319
+    # How often the buffer is drained. Spans arrive within ~1s of the call
+    # (the collector's batch timeout) and the agent's trace is usually
+    # already there, so this is the only remaining latency and it is small.
+    tickSeconds: 1
+    # A span whose turn never appears -- the agent died mid-call, say -- is
+    # emitted as its own trace after this rather than dropped. Visible beats
+    # silently missing. The gateway access log has it either way.
+    unmatchedTimeoutSeconds: 300
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits:   { cpu: 200m, memory: 192Mi }
+
+# ---------------------------------------------------------------------------
 mcp:
   servers:
     - name: telemetry-mcp
@@ -211,6 +283,150 @@ keycloak:
   agentUser: operator
   agentPassword: operator
   adminPassword: redhat
+
+  # -------------------------------------------------------------------------
+  # The agent's own identity, distinct from the operator persona above.
+  #
+  # Without this the agent IS the operator: mcp-token-refresh.py does a
+  # password grant as `operator` through the public mcp-gateway client, and
+  # every tool call presents that one bearer. The gateway can then only ask
+  # "does the operator hold tool:X?" -- never "is this agent allowed to act for
+  # this human?", because there is no agent to ask about.
+  #
+  # With it, the broker exchanges the operator's token (RFC 8693) for one that
+  # carries BOTH principals: sub/preferred_username = the operator,
+  # azp = hermes-agent. tenant-policy's mcp-authz-policy can then require the
+  # intersection of the two.
+  #
+  # Verified end to end on RHBK 26.4.18:
+  #   sub                959d…  (the operator's user id)
+  #   preferred_username operator
+  #   azp                hermes-agent
+  #   aud                http://mcp-gateway-…:8080/mcp
+  #   resource_access    18 roles, unchanged
+  #
+  # enabled: false leaves the realm exactly as it was, so a tenant can be
+  # provisioned without any of this.
+  #
+  # NOTE: a realm import applies ONCE (--override=false, and the Job is
+  # Complete), so turning this on does NOT reach an already-provisioned tenant.
+  # For those, run files/apply-realm-identity.sh, which is the same delta
+  # through the admin REST API.
+  agentIdentity:
+    enabled: true
+    clientId: hermes-agent
+    # A lab credential, in the same class as agentPassword and adminPassword
+    # above, and defensible for the same reason plus one more: with
+    # serviceAccountsEnabled: false this client cannot act in its own name, so
+    # the secret grants strictly less than the operator password already
+    # printed in the lab guide. See the long comment in
+    # templates/mcp-gateway.yaml. Move it to the catalog item's secret channel
+    # if that ever stops being true.
+    clientSecret: hermes-agent-lab-secret
+
+    # Runs files/apply-realm-identity.sh as a Sync wave 1 Job
+    # (templates/realm-identity.yaml). A KeycloakRealmImport applies once, so
+    # the identity provider, federated clients, client scopes and the
+    # clients-federated flow only reach a realm that ALREADY EXISTS this way.
+    # Idempotent: a no-op on a realm created from the current chart. Off only
+    # if you want to apply the delta by hand and watch it.
+    applyJob:
+      enabled: true
+      timeoutSeconds: 600
+    # --- the attested replacement for that secret (Stage 8 / 8b) -------------
+    # Verified on 2026-11-24 and 2026-11-26: the exchange succeeds with NO
+    # secret anywhere, each client authenticating with a SPIRE-attested
+    # JWT-SVID.
+    #
+    # Attested mode adds TWO NEW clients and changes NOTHING about
+    # `clientId` above, which stays the secret-path agent. That makes the
+    # migration purely additive: the secret path keeps working as a fallback
+    # the whole time, and no live tenant breaks while it is rolled out.
+    # (Learned the hard way -- flipping hermes-agent itself to federated-jwt
+    # took both runtimes down, because nothing could present an SVID yet.)
+    #
+    #   `brokerClientId` is the DELEGATION BROKER. The OpenShell gateway signs
+    #   the intermediate exchange with its own SVID as this client, and it is
+    #   the client that exchanges the stored subject token. Named for what it
+    #   DOES, not for whose token it carries: one gateway may broker for any
+    #   number of realm users, so `hermes-agent` would have been actively
+    #   misleading -- it is not the agent, and in attested mode the agent is a
+    #   different client entirely.
+    #
+    #   `agentSpiffeId` below is the AGENT, and its clientId IS that SPIFFE ID.
+    #   That is not a style choice: OpenShell always sets the intermediate
+    #   token's audience to the supervisor's SVID subject and cannot be
+    #   configured otherwise, and Keycloak resolves the requesting client of
+    #   the final exchange out of that audience. So the final client must be
+    #   named by the SPIFFE ID, and `azp` on the token Authorino sees is the
+    #   SPIFFE ID rather than a friendly name. tenant-policy templates its
+    #   predicate from the same value.
+    #
+    # Both new clients are born `federated-jwt` -- safe precisely because
+    # neither ever had a secret path to take out of service. Nothing is left
+    # for a script to flip.
+    #
+    # Hard prerequisite the chart cannot supply: the Keycloak CR needs
+    #   spec.features.enabled: [spiffe, client-auth-federated]
+    # Both preview, and on a shared RHDP cluster that CR is not ours.
+    federated:
+      # ON by default. There is deliberately NO fallback: if attestation does
+      # not work the agent must fail loudly rather than quietly reverting to a
+      # shared secret, because a silent downgrade is indistinguishable from
+      # working and would hide exactly the failure this design exists to make
+      # visible.
+      enabled: true
+      # Must equal the SpireServer's trustDomain in bootstrap-infra.
+      trustDomain: spiffe://agentops.lab
+      # Keycloak's own alias for the identity provider, and the value of the
+      # client's jwt.credential.issuer attribute.
+      idpAlias: spiffe
+      # Where Keycloak fetches SPIRE's JWKS. `/keys` is the SPIFFE bundle
+      # endpoint of bootstrap-infra's SpireOIDCDiscoveryProvider, which serves
+      # the JWKS with the SPIFFE-specific spiffe_sequence / spiffe_refresh_hint
+      # fields Keycloak's SpiffeBundleEndpointLoader expects.
+      #
+      # Empty derives https://spire-oidc.<domain>/keys, where <domain> is
+      # keycloak.host minus its first label -- the same derivation
+      # bootstrap-infra uses, since RHDP publishes Keycloak at sso.<domain>.
+      bundleEndpoint: ""
+      # The broker's Keycloak client id. Multiple users can be brokered through
+      # one gateway, so this names the function, not a user.
+      brokerClientId: delegation-broker
+      # One client, one SPIFFE ID: Keycloak's federated lookup requires exactly
+      # one matching client, so each signer needs its own.
+      #
+      # brokerSpiffeId -- the OpenShell GATEWAY, which signs the intermediate
+      # exchange. Empty derives <trustDomain>/ns/<user>-agentops/sa/<user>-openshell.
+      brokerSpiffeId: ""
+      # agentSpiffeId -- the SANDBOX supervisor, which signs the final
+      # exchange. This value is ALSO the agent client's clientId and the azp
+      # claim the AuthPolicy matches on. Empty derives
+      # <trustDomain>/ns/<user>-agentops/sa/<user>-openshell-sandbox.
+      agentSpiffeId: ""
+      # Which of the operator's tools the agent may be delegated. Sets
+      # fullScopeAllowed: false on the agent client plus scope mappings for
+      # exactly these, so the token carries the operator's roles INTERSECTED
+      # with this list. Empty list means the agent may be delegated nothing;
+      # `all` means every tool in keycloak.toolRoles.
+      # Verified on 2026-11-26: neither side can grant what the other lacks.
+      delegableTools: all
+      # One client scope per tool (`tool-<name>`), attached to the agent client
+      # as a DEFAULT scope. Together with fullScopeAllowed:false these are the
+      # only source of roles, so the token carries the operator's roles
+      # INTERSECTED with delegableTools.
+      #
+      # It was meant to give per-call narrowing -- one role per tool call, the
+      # smaller blast radius Uber describes. That is NOT reachable while
+      # OpenShell mints the token: `token_grant` takes a fixed `scopes` list
+      # per profile and `audience_overrides` select by host/port/path, while
+      # MCP is one `/mcp` path with the tool named in the body. Nothing can
+      # vary the scope per call. Keeping the per-tool scopes anyway, because
+      # they are what makes `delegableTools` expressible at all.
+      #
+      # Scope names are realm-wide while tool names are per server, so this
+      # breaks if two servers ever share a tool name -- all 18 are distinct.
+      perToolScopes: true
   # Every tool role declared in the realm, per MCP server.
   toolRoles:
     telemetry-mcp:

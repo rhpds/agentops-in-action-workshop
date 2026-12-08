@@ -1,0 +1,138 @@
+{{- if and .Values.mcpGateway.enabled .Values.keycloak.agentIdentity.enabled .Values.keycloak.agentIdentity.applyJob.enabled }}
+{{- $ns := printf "%s-%s" .Values.username .Values.namespaceSuffix -}}
+{{- $kc := .Values.keycloak -}}
+{{- $fed := $kc.agentIdentity.federated -}}
+{{- $kcHost := required "keycloak.host is required when mcpGateway.enabled (forwarded by bootstrap-tenant)" $kc.host -}}
+{{- $domain := regexReplaceAll "^[^.]+\\." $kcHost "" -}}
+{{- $realm := printf "waterplant-%s" .Values.username -}}
+{{- $brokerId := $fed.brokerSpiffeId | default (printf "%s/ns/%s/sa/%s-openshell" $fed.trustDomain $ns .Values.username) -}}
+{{- $agentId := $fed.agentSpiffeId | default (printf "%s/ns/%s/sa/%s-openshell-sandbox" $fed.trustDomain $ns .Values.username) -}}
+{{- $bundle := $fed.bundleEndpoint | default (printf "https://spire-oidc.%s/keys" $domain) -}}
+{{/*
+Applies the agent-identity realm delta to a realm that ALREADY EXISTS.
+
+Why a Job: a KeycloakRealmImport is applied exactly once. The operator's import
+Job runs `kc.sh import --override=false` and stays Complete, so every later
+edit to the realm block in mcp-gateway.yaml is a no-op for a tenant that was
+provisioned before the edit. That is deliberate -- it is what lets a
+participant's role changes in the Keycloak console survive a sync -- but it
+also means the identity provider, the two federated clients, the client scopes
+and the `clients-federated` flow never reach an existing realm through GitOps.
+
+On the first cluster they reached it because someone ran
+files/apply-realm-identity.sh by hand. A second, clean cluster whose realms
+predated the branch (ttb76, 2026-12-01) then had none of it, while the chart
+said it did. This Job runs the same script, with the same inputs the realm
+import template computes, so git is sufficient again.
+
+The script is idempotent -- it reports what already exists and changes
+nothing -- so running it on every sync is safe, and on a realm created from
+the current chart it is a no-op. It also covers the fresh-cluster race where a
+realm is imported before bootstrap-infra has switched Keycloak's `spiffe` and
+`client-auth-federated` features on: such a realm lacks the `federated-jwt`
+execution in its built-in `clients` flow, and the script's copy-and-rebind of
+that flow is the only way to add it afterwards ("It is illegal to add
+execution to a built in flow").
+
+Sync wave 1, after the realm import in wave 0 and before dependent workloads. Still, "applied" is not
+"imported": the operator's Job may be running, so the script is preceded by a
+wait on the realm's discovery document. The script talks only to Keycloak's
+REST API over HTTPS; it needs no Kubernetes API access and no ServiceAccount.
+
+What it needs that the chart already knows: the realm admin password
+(`keycloak.adminPassword`, a lab credential that is deliberately plaintext in
+values.yaml), and the two SPIFFE IDs -- computed here exactly as the realm
+import computes them, because the agent SPIFFE ID is also the agent client's
+id and the azp the AuthPolicy asserts.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: realm-identity-script
+  namespace: {{ $ns }}
+  labels:
+    rhdp.redhat.com/lab: agentops-in-action
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+data:
+  apply-realm-identity.sh: |
+{{ .Files.Get "files/apply-realm-identity.sh" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: realm-identity
+  namespace: {{ $ns }}
+  labels:
+    rhdp.redhat.com/lab: agentops-in-action
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $kc.agentIdentity.applyJob.timeoutSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: realm-identity
+        rhdp.redhat.com/lab: agentops-in-action
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: apply
+          image: {{ .Values.mcpGateway.teardownImage | default "registry.redhat.io/openshift4/ose-cli-rhel9:latest" }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits:   { cpu: 200m, memory: 256Mi }
+          env:
+            - name: KC_PASS
+              value: {{ $kc.adminPassword | quote }}
+            - name: FEDERATED_TRUST_DOMAIN
+              value: {{ $fed.trustDomain | quote }}
+            - name: FEDERATED_IDP_ALIAS
+              value: {{ $fed.idpAlias | quote }}
+            - name: FEDERATED_BUNDLE_ENDPOINT
+              value: {{ $bundle | quote }}
+            - name: FEDERATED_BROKER_CLIENT_ID
+              value: {{ $fed.brokerClientId | default "delegation-broker" | quote }}
+            - name: PER_TOOL_SCOPES
+              value: {{ $fed.perToolScopes | toString | quote }}
+{{- if $fed.enabled }}
+            - name: FEDERATED_BROKER_SPIFFE_ID
+              value: {{ $brokerId | quote }}
+            - name: FEDERATED_AGENT_SPIFFE_ID
+              value: {{ $agentId | quote }}
+{{- end }}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set -euo pipefail
+              REALM={{ $realm | quote }}
+              KC_HOST={{ $kcHost | quote }}
+              DEADLINE=$(( $(date +%s) + {{ $kc.agentIdentity.applyJob.timeoutSeconds }} - 60 ))
+
+              # The realm import may still be running when the Sync hook runs.
+              echo "waiting for realm ${REALM} on ${KC_HOST}"
+              until [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 \
+                        "https://${KC_HOST}/realms/${REALM}/.well-known/openid-configuration")" = 200 ]; do
+                [ "$(date +%s)" -ge "$DEADLINE" ] && { echo "TIMEOUT: realm ${REALM} never answered"; exit 1; }
+                sleep 10
+              done
+
+              exec bash /scripts/apply-realm-identity.sh \
+                {{ .Values.username | quote }} "${KC_HOST}" {{ $domain | quote }} \
+                {{ $kc.agentIdentity.clientId | quote }} {{ $kc.agentIdentity.clientSecret | quote }}
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: script
+          configMap:
+            name: realm-identity-script
+            defaultMode: 0555
+{{- end }}

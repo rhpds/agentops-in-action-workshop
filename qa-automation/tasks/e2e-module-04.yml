@@ -222,7 +222,7 @@
     - >-
       openshell sandbox create --name {{ e2e_sandbox }} --from {{ e2e_agent_image }}
       --policy /tmp/hermie-report-policy.updated.yaml --cpu 2 --memory 4Gi --no-tty
-      --provider {{ e2e_model_provider }} -- true
+      --detach --provider {{ e2e_model_provider }} --provider {{ e2e_mcp_provider }}
     - "openshell sandbox upload {{ e2e_sandbox }} /hermes /sandbox"
     - "openshell sandbox exec --name {{ e2e_sandbox }} -- start-hermes"
     - "openshell service expose {{ e2e_sandbox }} 8080 openai"

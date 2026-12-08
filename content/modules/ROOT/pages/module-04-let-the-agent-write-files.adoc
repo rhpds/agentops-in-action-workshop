@@ -129,9 +129,9 @@ openshell sandbox list
 [source,bash,role=execute]
 ----
 openshell sandbox create --name hermie \
-  --from quay.io/rh-aiservices-bu/waterplant-hermes:0.2.7 \
+  --from quay.io/rh-aiservices-bu/waterplant-hermes:0.2.8 \
   --policy /tmp/hermie-report-policy.updated.yaml \
-  --cpu 2 --memory 4Gi --no-tty --provider maas -- true
+  --cpu 2 --memory 4Gi --no-tty --detach --provider maas --provider waterplant-mcp
 openshell sandbox list
 ----
 

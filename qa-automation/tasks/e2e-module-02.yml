@@ -107,7 +107,7 @@
     command: >-
       openshell sandbox create --name {{ e2e_sandbox }}
       --from {{ e2e_agent_image }} --cpu 2 --memory 4Gi --no-tty
-      --provider {{ e2e_model_provider }} -- true
+      --detach --provider {{ e2e_model_provider }} --provider {{ e2e_mcp_provider }}
   register: m2_create
   changed_when: true
   failed_when: m2_create.rc | default(0) != 0

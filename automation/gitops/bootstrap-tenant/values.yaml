@@ -35,6 +35,55 @@ secrets:
 keycloak:
   host: ""
 
+  # The agent's own Keycloak identity, distinct from the operator persona.
+  # Forwarded to BOTH tenant charts from here so the client id and secret can
+  # never drift apart -- tenant-platform creates the client, tenant-openshell
+  # hands the secret to the refresher that uses it.
+  #
+  # enabled: false provisions a tenant exactly as before: no hermes-agent
+  # client, no exchange, the agent keeps authenticating as the operator.
+  #
+  # This is a lab credential in the same class as the operator password that
+  # is already printed in the lab guide -- and with serviceAccountsEnabled:
+  # false the client cannot act in its own name, so it grants strictly less.
+  # It should become a SPIFFE-attested credential; see docs/agent-identity/.
+  agentIdentity:
+    enabled: true
+    clientId: hermes-agent
+    clientSecret: hermes-agent-lab-secret
+    # Put the SPIFFE identity provider and the client's jwt.credential.*
+    # attributes into the realm import, so a realm created on a cluster whose
+    # Keycloak CR has features.enabled: [spiffe, client-auth-federated] can
+    # authenticate the agent with a SPIRE-attested JWT-SVID instead.
+    #
+    # Inert on its own: switching the client's authenticator to federated-jwt
+    # takes the secret out of service, so it is left to
+    # tenant-platform/files/apply-realm-identity.sh. Leave this off until the
+    # Keycloak CR carries both preview features -- without them the import
+    # fails on an unknown identity provider type.
+    federated:
+      # ON by default, and with no fallback -- see tenant-platform/values.yaml.
+      enabled: true
+      trustDomain: spiffe://agentops.lab
+      idpAlias: spiffe
+      # Empty derives https://spire-oidc.<domain>/keys and
+      # <trustDomain>/ns/<user>-agentops/sa/<user>-openshell respectively.
+      bundleEndpoint: ""
+      # The two signers. Empty derives
+      #   broker <trustDomain>/ns/<user>-agentops/sa/<user>-openshell
+      #   agent  <trustDomain>/ns/<user>-agentops/sa/<user>-openshell-sandbox
+      # The agent id is also the agent client's clientId and the azp the
+      # AuthPolicy matches on.
+      # The broker's Keycloak client id. Named for the function: one gateway
+      # brokers for any number of realm users, so it is not "the agent".
+      brokerClientId: delegation-broker
+      brokerSpiffeId: ""
+      agentSpiffeId: ""
+      # Which tools the agent may be delegated: `all`, or a list of tool names.
+      delegableTools: all
+      # One optional client scope per tool, so one exchange carries one role.
+      perToolScopes: true
+
 # ---------------------------------------------------------------------------
 # Where the per-participant Applications point.
 #
@@ -140,6 +189,37 @@ policy:
   # Tool authorization at baseline: on, so every tool call needs the matching
   # role in the participant's Keycloak realm. See
   # tenant-policy/templates/mcp-gateway-policy.yaml.
+  #
+  # agentIdentityEnforced additionally requires the caller to BE the agent
+  # (azp == keycloak.agentIdentity.clientId), i.e. the intersection of
+  # personnel identity and agent identity.
+  #
+  # ON by default, and safe to be: it is satisfiable exactly when
+  # keycloak.agentIdentity.enabled is true, which is also the default, and both
+  # runtimes are now verified exchanging on a live tenant -- the sandboxed agent
+  # and hermes-plain, each presenting azp=hermes-agent with the operator as sub.
+  # Set it to false ONLY alongside agentIdentity.enabled: false, or every tool
+  # call is refused with the misleading "I don't have sufficient permissions".
+  # See docs/agent-identity/PROGRESS.md.
+  # Stage 9 provenance. Authorino injects x-waterplant-actor on the internal
+  # listener and the gateway logs it with the tool, the server and a per-call
+  # x-request-id -- the evidence layer's answer to "who asked?", produced
+  # entirely at the gateway with no code in any MCP server, plant-api or the
+  # agent. See docs/agent-identity/13-tool-path-components.md.
+  #
+  # OFF by default. The mechanism is proven on a live tenant and is additive
+  # (nothing breaks if no one reads the header), but nothing consumes it yet:
+  # the MLflow export leg is unbuilt because Envoy's OTLP exporter needs a
+  # static bearer and MLflow's projected ServiceAccount token rotates. Turn it
+  # on when that is resolved, or now if the access log alone is wanted.
+  provenanceEnabled: true
+  # Fold each gateway provenance trace into the agent's own trace, so the
+  # participant sees one trace per turn carrying waterplant.actor and a
+  # waterplant.verified_calls list. Only has an effect when provenanceEnabled
+  # is also true. On by default because the unfolded view is unreadable: a
+  # turn plus one gateway trace per tool call, sorted together.
+  provenanceStitch: true
+  agentIdentityEnforced: true
   mcpGatewayEnforced: true
 
 # ---------------------------------------------------------------------------
