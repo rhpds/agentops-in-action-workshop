@@ -34,7 +34,7 @@ execution in its built-in `clients` flow, and the script's copy-and-rebind of
 that flow is the only way to add it afterwards ("It is illegal to add
 execution to a built in flow").
 
-PostSync, so the realm import has been applied first. Still, "applied" is not
+Sync wave 1, after the realm import in wave 0 and before dependent workloads. Still, "applied" is not
 "imported": the operator's Job may be running, so the script is preceded by a
 wait on the realm's discovery document. The script talks only to Keycloak's
 REST API over HTTPS; it needs no Kubernetes API access and no ServiceAccount.
@@ -53,7 +53,8 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
-    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 data:
   apply-realm-identity.sh: |
@@ -67,7 +68,8 @@ metadata:
   labels:
     rhdp.redhat.com/lab: agentops-in-action
   annotations:
-    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
   backoffLimit: 3
@@ -113,7 +115,7 @@ spec:
               KC_HOST={{ $kcHost | quote }}
               DEADLINE=$(( $(date +%s) + {{ $kc.agentIdentity.applyJob.timeoutSeconds }} - 60 ))
 
-              # The realm import may still be running when PostSync fires.
+              # The realm import may still be running when the Sync hook runs.
               echo "waiting for realm ${REALM} on ${KC_HOST}"
               until [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 \
                         "https://${KC_HOST}/realms/${REALM}/.well-known/openid-configuration")" = 200 ]; do

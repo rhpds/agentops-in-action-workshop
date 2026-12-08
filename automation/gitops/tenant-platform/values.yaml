@@ -324,7 +324,7 @@ keycloak:
     # if that ever stops being true.
     clientSecret: hermes-agent-lab-secret
 
-    # Runs files/apply-realm-identity.sh as a PostSync Job
+    # Runs files/apply-realm-identity.sh as a Sync wave 1 Job
     # (templates/realm-identity.yaml). A KeycloakRealmImport applies once, so
     # the identity provider, federated clients, client scopes and the
     # clients-federated flow only reach a realm that ALREADY EXISTS this way.
