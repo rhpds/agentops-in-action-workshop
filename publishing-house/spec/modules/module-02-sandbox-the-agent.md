@@ -38,7 +38,7 @@ Participants put Hermie into an OpenShell sandbox and experience the operational
 1. Review why asking the agent not to do something is different from enforcing it.
 2. Identify OpenShell's sandbox, supervisor, gateway, and the lab's Hermes bridge.
 3. Log in to OpenShift and verify the OpenShell gateway and bridge pods.
-4. Enter the bridge CLI container, add/select the OpenShell gateway, and create the `hermie` sandbox from `quay.io/rh-aiservices-bu/waterplant-hermes:0.2.7`.
+4. Enter the bridge CLI container, add/select the OpenShell gateway, and create the `hermie` sandbox from `quay.io/rh-aiservices-bu/waterplant-hermes:0.2.8`, attaching both `--provider maas` for the model credential and `--provider waterplant-mcp` for SPIFFE-backed MCP delegation.
 5. Inspect the sandbox resource and its pod, then upload `/hermes` configuration into `/sandbox`.
 6. Start Hermie inside the sandbox and expose service port 8080.
 7. Update the water-plant UI `AGENT_URL` to target the sandboxed agent and wait for rollout.
