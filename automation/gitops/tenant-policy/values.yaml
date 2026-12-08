@@ -100,9 +100,8 @@ keycloak:
   # Only the clientId is needed here -- this chart checks the azp claim, it
   # never authenticates as the client, so no secret belongs in tenant-policy.
   agentIdentity:
-    # The BROKER client -- the OpenShell gateway's. Used only as the fallback
-    # azp value while federated.enabled is false and the agent still presents a
-    # secret-authenticated exchanged token.
+    # Plain Hermes authenticates as this confidential client. It remains
+    # accepted alongside the sandbox identity throughout the workshop.
     clientId: hermes-agent
     # Once the attested path is on, the azp Authorino sees is NOT a friendly
     # name: OpenShell fixes the intermediate token's audience to the
