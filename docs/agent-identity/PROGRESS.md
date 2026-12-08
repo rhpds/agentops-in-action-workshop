@@ -1858,7 +1858,7 @@ rename, and the corrections tables keep the old name on purpose.
 `module-02-sandbox-the-agent.adoc:120` creates the sandbox as:
 
 ```
-openshell sandbox create --name hermie --from … --provider maas -- true
+openshell sandbox create --name hermie --from quay.io/rh-aiservices-bu/waterplant-hermes:0.2.8 --cpu 2 --memory 4Gi --no-tty --detach --provider maas --provider waterplant-mcp
 ```
 
 > "`--provider maas` attaches the model credential. OpenShell does not put the real API key in the

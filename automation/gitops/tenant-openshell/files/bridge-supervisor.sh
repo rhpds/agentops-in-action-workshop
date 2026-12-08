@@ -124,7 +124,7 @@ seed_provider() {
     --credential "OPENAI_API_KEY=$key" >/dev/null 2>&1 \
     || openshell provider update "$PROVIDER_NAME" \
          --credential "OPENAI_API_KEY=$key" >/dev/null 2>&1
-  log "provider $PROVIDER_NAME ready; attach it with: openshell sandbox create ... --provider $PROVIDER_NAME"
+  log "provider $PROVIDER_NAME ready; attach providers at creation: openshell sandbox create ... --provider $PROVIDER_NAME --provider waterplant-mcp"
 }
 
 # ---------------------------------------------------------------------------

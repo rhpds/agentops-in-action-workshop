@@ -63,15 +63,16 @@
     e2e_ready_delay: 15
 
     e2e_sandbox: hermie
-    # Must match tenant-openshell's hermes.image — module 2 sandboxes the same
+    # Must match tenant-openshell's sandbox.image — module 2 sandboxes the same
     # image the agent already runs, which is what makes "we changed nothing
     # about the agent" true.
-    e2e_agent_image: quay.io/rh-aiservices-bu/waterplant-hermes:0.2.7
+    e2e_agent_image: quay.io/rh-aiservices-bu/waterplant-hermes:0.2.8
     # Must match PROVIDER_NAME in tenant-openshell/files/bridge-supervisor.sh,
     # which is what creates it. The provider holds the real model key in the
     # OpenShell gateway so it never reaches config.yaml or a terminal; the
     # sandbox gets OPENAI_API_KEY only by attaching it at create time.
     e2e_model_provider: maas
+    e2e_mcp_provider: waterplant-mcp
 
     # The three prompts module 1 has the participant type, verbatim from
     # content/modules/ROOT/pages/module-01-introduction-to-agentops-and-meet-hermie.adoc.

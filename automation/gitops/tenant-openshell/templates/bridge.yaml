@@ -13,7 +13,8 @@ The participant starts Hermes themselves, from the `cli` container:
   openshell gateway add $GATEWAY_URL --local --name openshell-gw
   openshell gateway select openshell-gw
   openshell sandbox create --name hermie --from $HERMES_IMAGE \
-    --cpu $SANDBOX_CPU --memory $SANDBOX_MEMORY --no-tty -- true
+    --cpu $SANDBOX_CPU --memory $SANDBOX_MEMORY --no-tty --detach \
+    --provider maas --provider waterplant-mcp
   openshell sandbox upload hermie /hermes /sandbox
   openshell policy update hermie --rule-name <rule> --add-endpoint <host>:<port>:full:rest:enforce \
     --binary <path> ... --wait                               # once per endpoint

@@ -115,8 +115,8 @@ oc rsh -n $NS -c cli $POD
 
 openshell gateway add https://$USER-openshell.$NS.svc.cluster.local:8080 --local --name openshell-gw
 openshell gateway select openshell-gw
-openshell sandbox create --name hermie --from <sandbox image> \
-  --cpu 2 --memory 4Gi --no-tty --provider maas -- true
+openshell sandbox create --name hermie --from quay.io/rh-aiservices-bu/waterplant-hermes:0.2.8 \
+  --cpu 2 --memory 4Gi --no-tty --detach --provider maas --provider waterplant-mcp
 openshell sandbox upload hermie /hermes /sandbox
 openshell sandbox exec --name hermie -- start-hermes
 openshell service expose hermie 8080 openai
