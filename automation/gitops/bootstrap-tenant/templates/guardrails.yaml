@@ -35,6 +35,9 @@ spec:
     syncOptions:
       - CreateNamespace=false
     retry:
-      limit: 5
-      backoff: { duration: 15s, factor: 2, maxDuration: 3m }
+      # 10 retries, max 5m backoff (~33m total): the MCP lifecycle operator took up to
+      # ~13m to create MCP Services when 20 tenants deploy per cluster, which outlasted
+      # the previous 5-retry window and left later sync waves (hermes-plain) unapplied.
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 5m }
 {{- end }}
