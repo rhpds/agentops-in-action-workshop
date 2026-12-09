@@ -465,7 +465,7 @@ Click *OpenShell Term* tab. (It may ask you to press any key to access the TUI, 
 +
 image::openshell-term-1.png["OpenShell Terminal User Interface",align=center]
 
-. Click `j` or down arrow ↓ to highlight the *Sandboxes* box and hit Enter. 
+. Click `j` or down arrow ↓ *3x times* to highlight *Hermie* in the *Sandboxes* box and hit Enter. 
 +
 --
 You should see the current policies you applied, and *5 pending network rules*. Press `r` to review them.
